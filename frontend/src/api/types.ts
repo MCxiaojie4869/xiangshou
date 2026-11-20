@@ -1,0 +1,317 @@
+export type ExpiryStatus = "SAFE" | "WARNING" | "URGENT" | "EXPIRED" | "EMPTY";
+export type ActionType = "IN" | "OUT_FEFO" | "OPEN" | "DISCARD";
+export type TargetGroup = "成人通用" | "儿童专用" | "老人慢病";
+
+export interface FamilyBrief {
+  id: number;
+  name: string;
+  invite_code: string;
+}
+
+export interface UserOut {
+  id: number;
+  username: string;
+  nickname: string;
+  family_id: number;
+  role: "admin" | "member" | string;
+  created_at: string;
+  family: FamilyBrief;
+}
+
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  user: UserOut;
+}
+
+export interface RegisterPayload {
+  username: string;
+  password: string;
+  nickname?: string;
+}
+
+export interface LoginPayload {
+  username: string;
+  password: string;
+}
+
+export interface FamilyMemberOut {
+  id: number;
+  username: string;
+  nickname: string;
+  role: "admin" | "member" | string;
+  created_at: string;
+}
+
+export interface FamilyDetailOut {
+  id: number;
+  name: string;
+  invite_code: string;
+  created_at: string;
+  members: FamilyMemberOut[];
+}
+
+export interface JoinFamilyPayload {
+  invite_code: string;
+}
+
+export interface UpdateFamilyPayload {
+  name: string;
+}
+
+export interface BatchCreatePayload {
+  qty: number;
+  unit: string;
+  expire_date: string;
+  opened_at?: string | null;
+  open_shelf_days?: number | null;
+  note?: string | null;
+}
+
+export interface BatchUpdatePayload {
+  qty?: number;
+  unit?: string;
+  expire_date?: string;
+  opened_at?: string | null;
+  open_shelf_days?: number | null;
+}
+
+export interface BatchOpenPayload {
+  opened_at?: string | null;
+  open_shelf_days: number;
+  note?: string | null;
+}
+
+export interface BatchDiscardPayload {
+  note?: string | null;
+}
+
+export interface BatchOut {
+  id: number;
+  med_id: number;
+  qty: number;
+  unit: string;
+  expire_date: string;
+  opened_at: string | null;
+  open_shelf_days: number | null;
+  status: ExpiryStatus;
+  effective_expire_date: string;
+  remaining_days: number;
+  created_at: string;
+}
+
+export interface MedicineCreatePayload {
+  name: string;
+  barcode?: string | null;
+  approval_number?: string | null;
+  category: string;
+  location: string;
+  target_group: TargetGroup;
+  min_stock: number;
+  initial_batch?: BatchCreatePayload | null;
+}
+
+export interface MedicineUpdatePayload {
+  name?: string;
+  barcode?: string | null;
+  approval_number?: string | null;
+  category?: string;
+  location?: string;
+  target_group?: TargetGroup;
+  min_stock?: number;
+}
+
+export interface MedicineListItem {
+  id: number;
+  family_id: number;
+  name: string;
+  barcode: string | null;
+  approval_number: string | null;
+  category: string;
+  location: string;
+  target_group: TargetGroup;
+  min_stock: number;
+  created_at: string;
+  available_qty: number;
+  total_qty: number;
+  unit: string | null;
+  batch_count: number;
+  expired_batch_count: number;
+  nearest_expire_date: string | null;
+  nearest_remaining_days: number | null;
+  status: ExpiryStatus;
+  is_low_stock: boolean;
+}
+
+export interface MedicineDetailOut {
+  id: number;
+  family_id: number;
+  name: string;
+  barcode: string | null;
+  approval_number: string | null;
+  category: string;
+  location: string;
+  target_group: TargetGroup;
+  min_stock: number;
+  created_at: string;
+  available_qty: number;
+  total_qty: number;
+  unit: string | null;
+  is_low_stock: boolean;
+  status: ExpiryStatus;
+  batches: BatchOut[];
+}
+
+export interface RestockItemOut {
+  id: number;
+  name: string;
+  category: string;
+  location: string;
+  target_group: TargetGroup;
+  min_stock: number;
+  available_qty: number;
+  unit: string | null;
+  shortage: number;
+  expired_batch_count: number;
+}
+
+export interface DashboardStatsOut {
+  total_medicines: number;
+  active_batches: number;
+  safe_count: number;
+  warning_count: number;
+  urgent_count: number;
+  expired_count: number;
+  low_stock_count: number;
+  categories: string[];
+  locations: string[];
+}
+
+export interface TakeMedicinePayload {
+  amount: number;
+  note?: string | null;
+}
+
+export interface TakeDeductionItem {
+  batch_id: number;
+  deducted: number;
+  remaining_qty: number;
+  unit: string;
+  expire_date: string;
+  effective_expire_date: string;
+  status: ExpiryStatus;
+}
+
+export interface TakeMedicineResponse {
+  medicine_id: number;
+  medicine_name: string;
+  requested_amount: number;
+  total_deducted: number;
+  remaining_available_qty: number;
+  deductions: TakeDeductionItem[];
+}
+
+export interface UsageLogOut {
+  id: number;
+  family_id: number;
+  batch_id: number | null;
+  med_id: number | null;
+  medicine_name: string | null;
+  unit: string | null;
+  user_id: number;
+  user_nickname: string;
+  action_type: ActionType;
+  delta: number;
+  note: string | null;
+  created_at: string;
+}
+
+export interface UsageLogListResponse {
+  total: number;
+  items: UsageLogOut[];
+}
+
+export interface CatalogCandidateOut {
+  id: number;
+  name: string;
+  aliases: string[];
+  barcode: string | null;
+  approval_number: string | null;
+  category: string;
+  target_group: TargetGroup;
+  default_unit: string;
+  default_open_shelf_days: number | null;
+  source: string;
+  score: number;
+  match_type: string;
+}
+
+export interface BarcodeLookupResponse {
+  found: boolean;
+  source: "FAMILY" | "CATALOG" | "API_CACHE" | "NOT_FOUND";
+  barcode: string;
+  matched_medicine_id: number | null;
+  name: string | null;
+  approval_number: string | null;
+  category: string | null;
+  location: string | null;
+  target_group: TargetGroup | null;
+  min_stock: number | null;
+  default_unit: string | null;
+  default_open_shelf_days: number | null;
+  candidates: CatalogCandidateOut[];
+}
+
+export type ConfidenceLevel = "high" | "medium" | "low";
+
+export interface RecognizeFieldOut<T = string | number | null> {
+  value: T;
+  confidence: ConfidenceLevel;
+  verified_by_catalog: boolean;
+}
+
+export interface RecognizeFieldsOut {
+  name: RecognizeFieldOut<string | null>;
+  barcode: RecognizeFieldOut<string | null>;
+  approval_number: RecognizeFieldOut<string | null>;
+  category: RecognizeFieldOut<string | null>;
+  target_group: RecognizeFieldOut<TargetGroup>;
+  unit: RecognizeFieldOut<string>;
+  open_shelf_days: RecognizeFieldOut<number | null>;
+  expire_date: RecognizeFieldOut<string | null>;
+  qty: RecognizeFieldOut<number>;
+}
+
+export interface RecognizeBoxResponse {
+  mode: string;
+  stages: string[];
+  raw_ocr_text: string;
+  matched_family_medicine_id: number | null;
+  matched_family_location: string | null;
+  matched_family_min_stock: number | null;
+  fields: RecognizeFieldsOut;
+  candidates: CatalogCandidateOut[];
+  warnings: string[];
+}
+
+export interface RecognizeConfigOut {
+  mode: string;
+  qwen_configured: boolean;
+  deepseek_configured: boolean;
+  barcode_api_configured: boolean;
+}
+
+export interface SchedulerStatusOut {
+  running: boolean;
+  schedule: string;
+  next_run_time: string | null;
+  last_run_at: string | null;
+}
+
+export interface ExpiryRefreshResponse {
+  scanned_batches: number;
+  updated_batches: number;
+  status_summary: Record<string, number>;
+  refreshed_at: string;
+  next_run_time: string | null;
+}

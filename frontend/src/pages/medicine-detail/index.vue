@@ -1,0 +1,921 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from "vue";
+import { onLoad, onShow } from "@dcloudio/uni-app";
+import { discardBatchApi, openBatchApi } from "@/api/batch";
+import {
+  deleteMedicineApi,
+  getMedicineDetailApi,
+  takeMedicineApi,
+} from "@/api/medicine";
+import type {
+  BatchOut,
+  MedicineDetailOut,
+  TakeMedicineResponse,
+} from "@/api/types";
+import BatchCard from "@/components/BatchCard.vue";
+import StatusBadge from "@/components/StatusBadge.vue";
+import { useUserStore } from "@/stores/user";
+import {
+  OPEN_SHELF_PRESETS,
+  computePreviewEffectiveDate,
+  formatQty,
+  getTodayIso,
+} from "@/utils/format";
+
+const userStore = useUserStore();
+
+const medId = ref(0);
+const ready = ref(false);
+const loading = ref(false);
+const detail = ref<MedicineDetailOut | null>(null);
+
+// FEFO take modal state
+const showTakeModal = ref(false);
+const takeAmount = ref("1");
+const takeNote = ref("");
+const taking = ref(false);
+
+// FEFO result modal state
+const showTakeResultModal = ref(false);
+const takeResult = ref<TakeMedicineResponse | null>(null);
+
+// Mark opened modal state
+const showOpenModal = ref(false);
+const targetBatch = ref<BatchOut | null>(null);
+const openForm = reactive({
+  openedAt: getTodayIso(),
+  openShelfDays: "28",
+  note: "",
+});
+const opening = ref(false);
+
+// Discard modal state
+const showDiscardModal = ref(false);
+const discardNote = ref("");
+const discarding = ref(false);
+
+const nextFefoBatchId = computed(() => {
+  if (!detail.value) return null;
+  const first = detail.value.batches.find(
+    (b) => b.qty > 0 && b.status !== "EXPIRED",
+  );
+  return first ? first.id : null;
+});
+
+const previewEffectiveDate = computed(() => {
+  if (!targetBatch.value) return "";
+  return computePreviewEffectiveDate(
+    targetBatch.value.expire_date,
+    openForm.openedAt,
+    Number(openForm.openShelfDays),
+  );
+});
+
+onLoad((options) => {
+  medId.value = Number(options?.id || 0);
+});
+
+onShow(async () => {
+  const authed = await userStore.ensureAuth();
+  if (!authed) return;
+  ready.value = true;
+  if (medId.value > 0) {
+    await loadDetail();
+  }
+});
+
+async function loadDetail(): Promise<void> {
+  loading.value = true;
+  try {
+    detail.value = await getMedicineDetailApi(medId.value);
+  } finally {
+    loading.value = false;
+  }
+}
+
+function openTakeModal(): void {
+  if (!detail.value || detail.value.available_qty <= 0) {
+    uni.showToast({ title: "暂无未过期可用库存", icon: "none" });
+    return;
+  }
+  takeAmount.value = detail.value.available_qty < 1 ? formatQty(detail.value.available_qty) : "1";
+  takeNote.value = "";
+  showTakeModal.value = true;
+}
+
+function adjustTakeAmount(delta: number): void {
+  const current = Number(takeAmount.value) || 0;
+  const next = Math.max(0.5, Math.round((current + delta) * 100) / 100);
+  if (detail.value && next > detail.value.available_qty) {
+    takeAmount.value = formatQty(detail.value.available_qty);
+    return;
+  }
+  takeAmount.value = formatQty(next);
+}
+
+async function submitTake(): Promise<void> {
+  const amount = Number(takeAmount.value);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    uni.showToast({ title: "请输入大于 0 的取用数量", icon: "none" });
+    return;
+  }
+  taking.value = true;
+  try {
+    const res = await takeMedicineApi(medId.value, {
+      amount,
+      note: takeNote.value.trim() || undefined,
+    });
+    showTakeModal.value = false;
+    takeResult.value = res;
+    showTakeResultModal.value = true;
+    await loadDetail();
+  } catch {
+    // error toast handled in request wrapper
+  } finally {
+    taking.value = false;
+  }
+}
+
+function openMarkOpenedModal(batch: BatchOut): void {
+  targetBatch.value = batch;
+  openForm.openedAt = batch.opened_at || getTodayIso();
+  openForm.openShelfDays = batch.open_shelf_days ? String(batch.open_shelf_days) : "28";
+  openForm.note = "";
+  showOpenModal.value = true;
+}
+
+function onOpenedDateChange(e: { detail: { value: string } }): void {
+  openForm.openedAt = e.detail.value;
+}
+
+function selectShelfPreset(days: number): void {
+  openForm.openShelfDays = String(days);
+}
+
+async function submitOpenBatch(): Promise<void> {
+  if (!targetBatch.value) return;
+  const days = Math.floor(Number(openForm.openShelfDays));
+  if (!Number.isFinite(days) || days <= 0) {
+    uni.showToast({ title: "开封后有效天数必须大于 0", icon: "none" });
+    return;
+  }
+  opening.value = true;
+  try {
+    await openBatchApi(targetBatch.value.id, {
+      opened_at: openForm.openedAt || getTodayIso(),
+      open_shelf_days: days,
+      note: openForm.note.trim() || undefined,
+    });
+    showOpenModal.value = false;
+    uni.showToast({ title: "已更新开封效期", icon: "success" });
+    await loadDetail();
+  } catch {
+    // handled in request wrapper
+  } finally {
+    opening.value = false;
+  }
+}
+
+function openDiscardModal(batch: BatchOut): void {
+  targetBatch.value = batch;
+  discardNote.value = batch.status === "EXPIRED" ? "过期清理" : "废弃清理";
+  showDiscardModal.value = true;
+}
+
+async function submitDiscard(): Promise<void> {
+  if (!targetBatch.value) return;
+  discarding.value = true;
+  try {
+    await discardBatchApi(targetBatch.value.id, {
+      note: discardNote.value.trim() || undefined,
+    });
+    showDiscardModal.value = false;
+    uni.showToast({ title: "已清理该批次库存", icon: "success" });
+    await loadDetail();
+  } catch {
+    // handled in request wrapper
+  } finally {
+    discarding.value = false;
+  }
+}
+
+function goAddBatch(): void {
+  uni.navigateTo({
+    url: `/pages/medicine-form/index?mode=batch&medId=${medId.value}`,
+  });
+}
+
+function goEditMedicine(): void {
+  uni.navigateTo({
+    url: `/pages/medicine-form/index?mode=edit&medId=${medId.value}`,
+  });
+}
+
+function confirmDeleteMedicine(): void {
+  if (!detail.value) return;
+  uni.showModal({
+    title: "确认删除药品",
+    content: `确定要删除「${detail.value.name}」及其所有批次吗？历史操作流水将保留。`,
+    confirmColor: "#A61B1B",
+    success: async (res) => {
+      if (!res.confirm) return;
+      try {
+        await deleteMedicineApi(medId.value);
+        uni.showToast({ title: "药品已删除", icon: "success" });
+        setTimeout(() => {
+          uni.reLaunch({ url: "/pages/home/index" });
+        }, 250);
+      } catch {
+        // handled in request wrapper
+      }
+    },
+  });
+}
+</script>
+
+<template>
+  <view v-if="ready" class="detail-page">
+    <view v-if="loading && !detail" class="loading-box">
+      <text class="loading-text">正在加载药品详情...</text>
+    </view>
+
+    <template v-else-if="detail">
+      <!-- 主档案卡片 -->
+      <view class="card profile-card">
+        <view class="profile-top">
+          <text class="med-title">{{ detail.name }}</text>
+          <StatusBadge :status="detail.status" />
+        </view>
+
+        <view class="tag-row">
+          <text class="meta-tag">{{ detail.category }}</text>
+          <text class="meta-tag">{{ detail.location }}</text>
+          <text class="meta-tag">{{ detail.target_group }}</text>
+          <text v-if="detail.is_low_stock" class="low-stock-tag">
+            低于预警阈值
+          </text>
+        </view>
+
+        <view v-if="detail.barcode || detail.approval_number" class="code-box">
+          <text v-if="detail.barcode" class="code-line">
+            69条码：{{ detail.barcode }}
+          </text>
+          <text v-if="detail.approval_number" class="code-line">
+            批准文号：{{ detail.approval_number }}
+          </text>
+        </view>
+
+        <view class="stock-summary-row">
+          <view class="stock-cell">
+            <text class="cell-label">未过期可用余量</text>
+            <text class="cell-value">
+              {{ formatQty(detail.available_qty) }} {{ detail.unit || "" }}
+            </text>
+          </view>
+          <view class="stock-cell">
+            <text class="cell-label">低库存阈值</text>
+            <text class="cell-value">
+              {{ detail.min_stock }} {{ detail.unit || "" }}
+            </text>
+          </view>
+        </view>
+
+        <view class="primary-actions">
+          <button
+            class="btn-primary take-btn"
+            :disabled="detail.available_qty <= 0"
+            @click="openTakeModal"
+          >
+            快速取用 (FEFO)
+          </button>
+          <button class="btn-outline batch-btn" @click="goAddBatch">
+            + 补录批次
+          </button>
+        </view>
+
+        <view class="secondary-actions">
+          <text class="text-action" @click="goEditMedicine">编辑药品档案</text>
+          <text class="action-sep">|</text>
+          <text class="text-action text-danger" @click="confirmDeleteMedicine">
+            删除药品
+          </text>
+        </view>
+      </view>
+
+      <!-- 批次列表 -->
+      <view class="section-header">
+        <text class="section-title">批号库存列表</text>
+        <text class="section-sub">按有效截止日升序 · FEFO 优先消耗</text>
+      </view>
+
+      <view v-if="detail.batches.length === 0" class="card empty-batches">
+        <text class="empty-batches-text">暂无批次记录，点击上方「+ 补录批次」入库</text>
+      </view>
+
+      <BatchCard
+        v-for="(batch, idx) in detail.batches"
+        :key="batch.id"
+        :batch="batch"
+        :index="idx"
+        :is-next-fefo="batch.id === nextFefoBatchId"
+        @open="openMarkOpenedModal"
+        @discard="openDiscardModal"
+      />
+    </template>
+
+    <!-- FEFO 取用弹窗 -->
+    <view v-if="showTakeModal && detail" class="modal-mask" @click.self="showTakeModal = false">
+      <view class="modal-card">
+        <text class="modal-title">快速取用（FEFO 先到期先出）</text>
+        <text class="modal-desc">
+          {{ detail.name }} · 当前未过期可用余量：{{ formatQty(detail.available_qty) }} {{ detail.unit || "" }}
+        </text>
+
+        <view class="field-group">
+          <text class="field-label">取用数量（{{ detail.unit || "份" }}）</text>
+          <view class="stepper-row">
+            <button class="step-btn" @click="adjustTakeAmount(-1)">-</button>
+            <input
+              v-model="takeAmount"
+              class="step-input"
+              type="digit"
+              placeholder="请输入数量"
+            />
+            <button class="step-btn" @click="adjustTakeAmount(1)">+</button>
+          </view>
+        </view>
+
+        <view class="field-group">
+          <text class="field-label">取用备注（选填）</text>
+          <input
+            v-model="takeNote"
+            class="modal-input"
+            type="text"
+            placeholder="如：感冒发热应急取用"
+          />
+        </view>
+
+        <view class="modal-footer">
+          <button class="btn-outline modal-btn" @click="showTakeModal = false">
+            取消
+          </button>
+          <button
+            class="btn-primary modal-btn"
+            :disabled="taking"
+            @click="submitTake"
+          >
+            {{ taking ? "扣减中..." : "确认按 FEFO 扣减" }}
+          </button>
+        </view>
+      </view>
+    </view>
+
+    <!-- FEFO 扣减结果展示弹窗 -->
+    <view
+      v-if="showTakeResultModal && takeResult"
+      class="modal-mask"
+      @click.self="showTakeResultModal = false"
+    >
+      <view class="modal-card">
+        <text class="modal-title">FEFO 自动扣减完成</text>
+        <text class="modal-desc">
+          本次共取用 {{ formatQty(takeResult.total_deducted) }}，剩余可用 {{ formatQty(takeResult.remaining_available_qty) }}：
+        </text>
+
+        <view class="deduction-list">
+          <view
+            v-for="item in takeResult.deductions"
+            :key="item.batch_id"
+            class="deduction-item"
+          >
+            <view class="deduction-top">
+              <text class="deduction-batch">批次 #{{ item.batch_id }}</text>
+              <text class="deduction-amt">
+                扣减 -{{ formatQty(item.deducted) }} {{ item.unit }}
+              </text>
+            </view>
+            <text class="deduction-sub">
+              有效截止日：{{ item.effective_expire_date }} · 该批剩余 {{ formatQty(item.remaining_qty) }} {{ item.unit }}
+            </text>
+          </view>
+        </view>
+
+        <button class="btn-primary full-btn" @click="showTakeResultModal = false">
+          知道了
+        </button>
+      </view>
+    </view>
+
+    <!-- 标记开封弹窗 -->
+    <view
+      v-if="showOpenModal && targetBatch"
+      class="modal-mask"
+      @click.self="showOpenModal = false"
+    >
+      <view class="modal-card">
+        <text class="modal-title">标记开封与效期折算</text>
+        <text class="modal-desc">
+          批次 #{{ targetBatch.id }} · 原包装效期：{{ targetBatch.expire_date }}
+        </text>
+
+        <view class="field-group">
+          <text class="field-label">首次开封日期</text>
+          <picker
+            mode="date"
+            :value="openForm.openedAt"
+            @change="onOpenedDateChange"
+          >
+            <view class="date-picker-box">
+              <text class="date-picker-text">{{ openForm.openedAt }}</text>
+              <text class="date-picker-hint">点击选择日期</text>
+            </view>
+          </picker>
+        </view>
+
+        <view class="field-group">
+          <text class="field-label">开封后有效天数</text>
+          <input
+            v-model="openForm.openShelfDays"
+            class="modal-input"
+            type="number"
+            placeholder="例如：28"
+          />
+          <view class="preset-row">
+            <text
+              v-for="preset in OPEN_SHELF_PRESETS"
+              :key="preset.label"
+              class="preset-chip"
+              :class="{ 'is-active': Number(openForm.openShelfDays) === preset.days }"
+              @click="selectShelfPreset(preset.days)"
+            >
+              {{ preset.label }}
+            </text>
+          </view>
+        </view>
+
+        <view class="preview-box">
+          <text class="preview-label">折算后预计有效截止日：</text>
+          <text class="preview-date">{{ previewEffectiveDate || "-" }}</text>
+          <text class="preview-rule">
+            （取“包装效期”与“开封日 + 有效天数”的较早日期）
+          </text>
+        </view>
+
+        <view class="field-group">
+          <text class="field-label">备注（选填）</text>
+          <input
+            v-model="openForm.note"
+            class="modal-input"
+            type="text"
+            placeholder="如：首次滴眼开封"
+          />
+        </view>
+
+        <view class="modal-footer">
+          <button class="btn-outline modal-btn" @click="showOpenModal = false">
+            取消
+          </button>
+          <button
+            class="btn-primary modal-btn"
+            :disabled="opening"
+            @click="submitOpenBatch"
+          >
+            {{ opening ? "保存中..." : "确认开封" }}
+          </button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 过期/废弃清理弹窗 -->
+    <view
+      v-if="showDiscardModal && targetBatch"
+      class="modal-mask"
+      @click.self="showDiscardModal = false"
+    >
+      <view class="modal-card">
+        <text class="modal-title">
+          {{ targetBatch.status === "EXPIRED" ? "过期批次清理" : "废弃批次清理" }}
+        </text>
+        <text class="modal-desc">
+          将把批次 #{{ targetBatch.id }}（当前 {{ formatQty(targetBatch.qty) }} {{ targetBatch.unit }}）清零并记入清理台账。
+        </text>
+
+        <view class="field-group">
+          <text class="field-label">清理备注</text>
+          <input
+            v-model="discardNote"
+            class="modal-input"
+            type="text"
+            placeholder="填写清理原因"
+          />
+        </view>
+
+        <view class="modal-footer">
+          <button class="btn-outline modal-btn" @click="showDiscardModal = false">
+            取消
+          </button>
+          <button
+            class="btn-danger-solid modal-btn"
+            :disabled="discarding"
+            @click="submitDiscard"
+          >
+            {{ discarding ? "清理中..." : "确认清零清理" }}
+          </button>
+        </view>
+      </view>
+    </view>
+  </view>
+</template>
+
+<style scoped>
+.detail-page {
+  min-height: 100vh;
+  background-color: var(--bg-page);
+  padding: 14px 14px 32px;
+}
+
+.loading-box {
+  padding: 40px 0;
+  text-align: center;
+}
+
+.loading-text {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.profile-card {
+  margin-bottom: 16px;
+}
+
+.profile-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.med-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-main);
+  flex: 1;
+}
+
+.tag-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.meta-tag {
+  font-size: 12px;
+  color: var(--text-secondary);
+  background-color: #EEF3F1;
+  padding: 3px 9px;
+  border-radius: 6px;
+}
+
+.low-stock-tag {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--status-warning);
+  background-color: var(--status-warning-bg);
+  padding: 3px 9px;
+  border-radius: 6px;
+}
+
+.code-box {
+  background-color: #F7FAF9;
+  border: 1px solid #E2EBE7;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.code-line {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.stock-summary-row {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.stock-cell {
+  flex: 1;
+  background-color: #F6F8F7;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cell-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.cell-value {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.primary-actions {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.take-btn,
+.batch-btn {
+  flex: 1;
+}
+
+.secondary-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #E9EFEC;
+}
+
+.text-action {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-primary-dark);
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.text-danger {
+  color: var(--status-urgent);
+}
+
+.action-sep {
+  color: var(--border-line);
+}
+
+.section-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  gap: 8px;
+}
+
+.section-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.section-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.empty-batches {
+  text-align: center;
+  padding: 24px 12px;
+}
+
+.empty-batches-text {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background-color: rgba(17, 24, 22, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 440px;
+  background-color: #FFFFFF;
+  border-radius: 14px;
+  padding: 18px;
+  box-shadow: 0 12px 32px rgba(17, 24, 22, 0.18);
+}
+
+.modal-title {
+  display: block;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-bottom: 4px;
+}
+
+.modal-desc {
+  display: block;
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 14px;
+}
+
+.field-group {
+  margin-bottom: 12px;
+}
+
+.field-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.stepper-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.step-btn {
+  margin: 0;
+  width: 42px;
+  height: 40px;
+  line-height: 38px;
+  background-color: #EEF3F1;
+  color: var(--text-main);
+  font-size: 18px;
+  font-weight: 700;
+  border-radius: 8px;
+  padding: 0;
+}
+
+.step-input {
+  flex: 1;
+  height: 40px;
+  border: 1px solid var(--border-line);
+  border-radius: 8px;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-main);
+  background-color: #F9FBFA;
+}
+
+.modal-input {
+  width: 100%;
+  height: 40px;
+  border: 1px solid var(--border-line);
+  border-radius: 8px;
+  padding: 0 12px;
+  font-size: 14px;
+  color: var(--text-main);
+  background-color: #F9FBFA;
+}
+
+.date-picker-box {
+  height: 40px;
+  border: 1px solid var(--border-line);
+  border-radius: 8px;
+  padding: 0 12px;
+  background-color: #F9FBFA;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.date-picker-text {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.date-picker-hint {
+  font-size: 12px;
+  color: var(--color-primary);
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.preset-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: #EEF3F1;
+  color: var(--text-secondary);
+}
+
+.preset-chip.is-active {
+  background-color: var(--color-primary);
+  color: #FFFFFF;
+}
+
+.preview-box {
+  background-color: #FEF7E6;
+  border: 1px solid #F3D19E;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.preview-label {
+  font-size: 12px;
+  color: var(--status-warning);
+  font-weight: 600;
+}
+
+.preview-date {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.preview-rule {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.modal-footer {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.modal-btn {
+  flex: 1;
+}
+
+.full-btn {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.btn-danger-solid {
+  background-color: var(--status-urgent);
+  color: #FFFFFF;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  height: 42px;
+  line-height: 42px;
+  margin: 0;
+}
+
+.deduction-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.deduction-item {
+  background-color: #F6F8F7;
+  border: 1px solid var(--border-line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.deduction-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 2px;
+}
+
+.deduction-batch {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.deduction-amt {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.deduction-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+</style>

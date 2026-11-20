@@ -1,0 +1,22 @@
+{
+  "name": "箱守",
+  "appid": "",
+  "description": "家庭智能药箱管理系统",
+  "versionName": "0.1.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "vueVersion": "3",
+  "h5": {
+    "title": "箱守 — 家庭智能药箱管理系统",
+    "router": {
+      "mode": "hash"
+    }
+  },
+  "mp-weixin": {
+    "appid": "",
+    "setting": {
+      "urlCheck": false
+    },
+    "usingComponents": true
+  }
+}

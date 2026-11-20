@@ -1,0 +1,565 @@
+from datetime import date, timedelta
+import json
+import re
+from typing import Any
+
+from fastapi import HTTPException, status
+from openai import AsyncOpenAI
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.models.medicine import Medicine
+from app.schemas.recognize import (
+    RecognizeBoxResponse,
+    RecognizeFieldOut,
+    RecognizeFieldsOut,
+)
+from app.services.catalog_matcher import match_catalog_candidates
+
+DATE_PATTERN = re.compile(
+    r"^\s*(20\d{2})[-./年](\d{1,2})[-./月](\d{1,2})[日号]?\s*$"
+)
+BARCODE_69_PATTERN = re.compile(r"\b(69\d{11})\b")
+APPROVAL_PATTERN = re.compile(r"(国药准字[A-Z]\d{8}|国药准字[A-Z]{2}\d{8})")
+
+VALID_MODES = {"mock", "single", "pipeline"}
+
+
+def _normalize_image_data_url(image_base64: str) -> str:
+    cleaned = image_base64.strip()
+    if cleaned.startswith("data:image/"):
+        return cleaned
+    return f"data:image/jpeg;base64,{cleaned}"
+
+
+def _extract_json_object(text: str) -> dict[str, Any]:
+    cleaned = text.strip()
+    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.DOTALL)
+    if fence_match:
+        cleaned = fence_match.group(1)
+    else:
+        brace_start = cleaned.find("{")
+        brace_end = cleaned.rfind("}")
+        if brace_start != -1 and brace_end > brace_start:
+            cleaned = cleaned[brace_start : brace_end + 1]
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _extract_ocr_hints(raw_text: str) -> tuple[str | None, str | None, str]:
+    barcode_match = BARCODE_69_PATTERN.search(raw_text)
+    barcode = barcode_match.group(1) if barcode_match else None
+
+    approval_match = APPROVAL_PATTERN.search(raw_text)
+    approval = approval_match.group(1) if approval_match else None
+
+    candidate_lines = [
+        line.strip()
+        for line in re.split(r"[\r\n]+", raw_text)
+        if len(line.strip()) >= 2
+        and not line.strip().startswith(("有效期", "生产日期", "批号", "69", "国药准字", "OTC"))
+    ]
+    query_name = candidate_lines[0] if candidate_lines else ""
+    return barcode, approval, query_name
+
+
+def validate_and_normalize_expire_date(
+    raw_value: Any,
+    raw_ocr_text: str | None = None,
+    require_ocr_evidence: bool = False,
+) -> tuple[str | None, str, str | None]:
+    """Validate expiration date format and guard against LLM hallucinated dates."""
+    if raw_value is None or not isinstance(raw_value, str) or not raw_value.strip():
+        return (
+            None,
+            "low",
+            "未能识别出明确包装有效期（YYYY-MM-DD），请对照药盒手动填写",
+        )
+
+    match = DATE_PATTERN.match(raw_value)
+    if not match:
+        return (
+            None,
+            "low",
+            f"识别到的有效期「{raw_value.strip()}」格式不完整或模糊，请手动核对填写 YYYY-MM-DD",
+        )
+
+    year, month, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    try:
+        parsed = date(year, month, day)
+    except ValueError:
+        return (
+            None,
+            "low",
+            f"识别到的有效期「{raw_value.strip()}」不是合法日历日期，请手动核对填写",
+        )
+
+    if require_ocr_evidence and raw_ocr_text is not None:
+        if str(year) not in raw_ocr_text:
+            return (
+                None,
+                "low",
+                "防幻觉校验拦截：AI 输出的有效期年份未在药盒文字中出现，请手动核对填写",
+            )
+
+    return (
+        parsed.isoformat(),
+        "medium",
+        "有效期属于动态批号钢印信息，请对照实拍药盒确认无误后再入库",
+    )
+
+
+async def _call_qwen_ocr(image_data_url: str) -> str:
+    client = AsyncOpenAI(
+        base_url=settings.QWEN_BASE_URL,
+        api_key=settings.QWEN_API_KEY,
+        timeout=settings.AI_REQUEST_TIMEOUT,
+    )
+    resp = await client.chat.completions.create(
+        model=settings.QWEN_VL_MODEL,
+        temperature=0.0,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "你是专业药盒OCR文字提取助手。请如实逐行抄录药盒图片中可见的所有文字、"
+                    "数字和条码（包括药名/通用名/商品名、国药准字、69条形码、有效期至、规格、生产批号）。"
+                    "看不清或被反光遮挡的内容请原样跳过，严禁猜测或编造日期。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "请提取该药盒照片上所有清晰可见的原始文字内容：",
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": image_data_url},
+                    },
+                ],
+            },
+        ],
+    )
+    return (resp.choices[0].message.content or "").strip()
+
+
+async def _call_deepseek_json(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    client = AsyncOpenAI(
+        base_url=settings.DEEPSEEK_BASE_URL,
+        api_key=settings.DEEPSEEK_API_KEY,
+        timeout=settings.AI_REQUEST_TIMEOUT,
+    )
+    resp = await client.chat.completions.create(
+        model=settings.DEEPSEEK_MODEL,
+        temperature=0.1,
+        messages=messages,
+    )
+    raw = resp.choices[0].message.content or "{}"
+    return _extract_json_object(raw)
+
+
+def _find_family_medicine(
+    db: Session,
+    family_id: int,
+    barcode: str | None,
+    name: str | None,
+) -> Medicine | None:
+    if barcode:
+        by_code = db.scalar(
+            select(Medicine).where(
+                Medicine.family_id == family_id,
+                Medicine.barcode == barcode.strip(),
+            )
+        )
+        if by_code is not None:
+            return by_code
+    if name:
+        by_name = db.scalar(
+            select(Medicine).where(
+                Medicine.family_id == family_id,
+                Medicine.name == name.strip(),
+            )
+        )
+        if by_name is not None:
+            return by_name
+    return None
+
+
+def _build_fields_and_response(
+    *,
+    db: Session,
+    family_id: int,
+    mode: str,
+    stages: list[str],
+    raw_ocr_text: str,
+    extracted: dict[str, Any],
+    candidates: list[dict],
+    require_ocr_evidence: bool,
+) -> RecognizeBoxResponse:
+    top = candidates[0] if candidates else None
+    catalog_matched = top is not None and float(top["score"]) >= 75.0
+
+    raw_name = extracted.get("name")
+    final_name = top["name"] if catalog_matched else (str(raw_name).strip() if raw_name else None)
+    name_conf = "high" if catalog_matched else ("medium" if final_name else "low")
+
+    raw_barcode = extracted.get("barcode")
+    final_barcode = (
+        str(raw_barcode).strip()
+        if raw_barcode
+        else (top["barcode"] if catalog_matched and top["barcode"] else None)
+    )
+    barcode_verified = bool(
+        catalog_matched and top and top["barcode"] and final_barcode == top["barcode"]
+    )
+    barcode_conf = "high" if barcode_verified else ("medium" if final_barcode else "low")
+
+    raw_approval = extracted.get("approval_number")
+    final_approval = (
+        str(raw_approval).strip()
+        if raw_approval
+        else (top["approval_number"] if catalog_matched else None)
+    )
+    approval_verified = bool(
+        catalog_matched
+        and top
+        and top["approval_number"]
+        and final_approval == top["approval_number"]
+    )
+    approval_conf = "high" if approval_verified else ("medium" if final_approval else "low")
+
+    raw_category = extracted.get("category")
+    final_category = (
+        top["category"]
+        if catalog_matched
+        else (str(raw_category).strip() if raw_category else "感冒解热")
+    )
+    category_conf = "high" if catalog_matched else ("medium" if raw_category else "low")
+
+    raw_tg = extracted.get("target_group")
+    final_tg = (
+        top["target_group"]
+        if catalog_matched
+        else (str(raw_tg).strip() if raw_tg in {"成人通用", "儿童专用", "老人慢病"} else "成人通用")
+    )
+    tg_conf = "high" if catalog_matched else "medium"
+
+    raw_unit = extracted.get("unit")
+    final_unit = (
+        top["default_unit"]
+        if catalog_matched
+        else (str(raw_unit).strip() if raw_unit else "盒")
+    )
+    unit_conf = "high" if catalog_matched else ("medium" if raw_unit else "low")
+
+    raw_shelf = extracted.get("open_shelf_days")
+    final_shelf = (
+        top["default_open_shelf_days"]
+        if catalog_matched and top and top["default_open_shelf_days"] is not None
+        else (int(raw_shelf) if isinstance(raw_shelf, (int, float)) and raw_shelf > 0 else None)
+    )
+    shelf_conf = "high" if (catalog_matched and final_shelf is not None) else "medium"
+
+    norm_expire, expire_conf, expire_warning = validate_and_normalize_expire_date(
+        extracted.get("expire_date"),
+        raw_ocr_text=raw_ocr_text,
+        require_ocr_evidence=require_ocr_evidence,
+    )
+
+    raw_qty = extracted.get("qty")
+    final_qty = float(raw_qty) if isinstance(raw_qty, (int, float)) and raw_qty > 0 else 1.0
+
+    warnings: list[str] = []
+    if expire_warning:
+        warnings.append(expire_warning)
+    if not catalog_matched:
+        warnings.append("未在本地标准库高置信命中，请核对药名、分类与适用人群")
+
+    family_med = _find_family_medicine(db, family_id, final_barcode, final_name)
+
+    fields = RecognizeFieldsOut(
+        name=RecognizeFieldOut(
+            value=final_name,
+            confidence=name_conf,
+            verified_by_catalog=catalog_matched,
+        ),
+        barcode=RecognizeFieldOut(
+            value=final_barcode,
+            confidence=barcode_conf,
+            verified_by_catalog=barcode_verified,
+        ),
+        approval_number=RecognizeFieldOut(
+            value=final_approval,
+            confidence=approval_conf,
+            verified_by_catalog=approval_verified,
+        ),
+        category=RecognizeFieldOut(
+            value=final_category,
+            confidence=category_conf,
+            verified_by_catalog=catalog_matched,
+        ),
+        target_group=RecognizeFieldOut(
+            value=final_tg,
+            confidence=tg_conf,
+            verified_by_catalog=catalog_matched,
+        ),
+        unit=RecognizeFieldOut(
+            value=final_unit,
+            confidence=unit_conf,
+            verified_by_catalog=catalog_matched,
+        ),
+        open_shelf_days=RecognizeFieldOut(
+            value=final_shelf,
+            confidence=shelf_conf,
+            verified_by_catalog=bool(catalog_matched and final_shelf is not None),
+        ),
+        expire_date=RecognizeFieldOut(
+            value=norm_expire,
+            confidence=expire_conf,
+            verified_by_catalog=False,
+        ),
+        qty=RecognizeFieldOut(
+            value=final_qty,
+            confidence="medium",
+            verified_by_catalog=False,
+        ),
+    )
+
+    return RecognizeBoxResponse(
+        mode=mode,
+        stages=stages,
+        raw_ocr_text=raw_ocr_text,
+        matched_family_medicine_id=family_med.id if family_med else None,
+        matched_family_location=family_med.location if family_med else None,
+        matched_family_min_stock=family_med.min_stock if family_med else None,
+        fields=fields,
+        candidates=candidates,
+        warnings=warnings,
+    )
+
+
+def _select_mock_preset(mock_sample: str | None, filename: str | None) -> str:
+    if mock_sample in {"eye_drop", "blur_expiry", "new_otc"}:
+        return mock_sample
+    if filename:
+        lower = filename.lower()
+        if "blur" in lower or "fenbide" in lower or "ibuprofen" in lower:
+            return "blur_expiry"
+        if "999" in lower or "ganmao" in lower or "new" in lower:
+            return "new_otc"
+    return "eye_drop"
+
+
+async def recognize_medicine_box(
+    db: Session,
+    family_id: int,
+    image_base64: str,
+    filename: str | None = None,
+    mock_sample: str | None = None,
+) -> RecognizeBoxResponse:
+    """Recognize medicine box attributes via mock, single multimodal, or 3-stage pipeline."""
+    mode = settings.AI_RECOGNIZE_MODE.strip().lower()
+    if mode not in VALID_MODES:
+        mode = "mock"
+
+    image_url = _normalize_image_data_url(image_base64)
+
+    if mode == "mock":
+        preset = _select_mock_preset(mock_sample, filename)
+        today = date.today()
+        if preset == "blur_expiry":
+            raw_text = (
+                "芬必得 布洛芬缓释胶囊 0.3g×20粒\n"
+                "国药准字H10900089\n"
+                "有效期至：202[反光模糊]\n"
+                "6901234560011"
+            )
+            extracted = {
+                "name": "芬必得 布洛芬缓释胶囊",
+                "barcode": "6901234560011",
+                "approval_number": "国药准字H10900089",
+                "expire_date": None,
+                "qty": 1,
+            }
+            candidates = match_catalog_candidates(
+                db,
+                barcode="6901234560011",
+                approval_number="国药准字H10900089",
+                query_name="芬必得 布洛芬缓释胶囊",
+                top_k=3,
+            )
+        elif preset == "new_otc":
+            future_date = (today + timedelta(days=240)).isoformat()
+            raw_text = (
+                "999 感冒灵颗粒 10g×9袋\n"
+                "国药准字Z44021940\n"
+                f"有效期至：{future_date}\n"
+                "6901234561015"
+            )
+            extracted = {
+                "name": "999感冒灵颗粒",
+                "barcode": "6901234561015",
+                "approval_number": "国药准字Z44021940",
+                "expire_date": future_date,
+                "qty": 1,
+            }
+            candidates = match_catalog_candidates(
+                db,
+                barcode="6901234561015",
+                approval_number="国药准字Z44021940",
+                query_name="999感冒灵",
+                top_k=3,
+            )
+        else:
+            future_date = (today + timedelta(days=320)).isoformat()
+            raw_text = (
+                "玻璃酸钠滴眼液 0.1% 5ml\n"
+                "国药准字H20150001\n"
+                f"有效期至：{future_date}\n"
+                "6901234560028\n"
+                "开封后请在28天内使用"
+            )
+            extracted = {
+                "name": "玻璃酸钠滴眼液",
+                "barcode": "6901234560028",
+                "approval_number": "国药准字H20150001",
+                "expire_date": future_date,
+                "open_shelf_days": 28,
+                "qty": 1,
+            }
+            candidates = match_catalog_candidates(
+                db,
+                barcode="6901234560028",
+                approval_number="国药准字H20150001",
+                query_name="玻璃酸钠滴眼液",
+                top_k=3,
+            )
+
+        return _build_fields_and_response(
+            db=db,
+            family_id=family_id,
+            mode="mock",
+            stages=["mock_ocr", "catalog_fuzzy_match", "anti_hallucination_check"],
+            raw_ocr_text=raw_text,
+            extracted=extracted,
+            candidates=candidates,
+            require_ocr_evidence=True,
+        )
+
+    if mode == "single":
+        if not settings.DEEPSEEK_API_KEY.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="single 模式需要配置 DEEPSEEK_API_KEY，或在 .env 中切换 AI_RECOGNIZE_MODE=mock",
+            )
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "你是药盒识别结构化助手。请只返回严格 JSON："
+                    '{"name": str|null, "barcode": str|null, "approval_number": str|null, '
+                    '"category": str|null, "target_group": "成人通用"|"儿童专用"|"老人慢病", '
+                    '"unit": str|null, "expire_date": "YYYY-MM-DD"|null, "raw_text": str}。'
+                    "硬性约束：如果包装有效期钢印模糊、缺失或没有具体年月日，expire_date 必须返回 null，严禁编造或猜测！"
+                ),
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "请识别该药盒照片并输出结构化 JSON："},
+                    {"type": "image_url", "image_url": {"url": image_url}},
+                ],
+            },
+        ]
+        extracted = await _call_deepseek_json(messages)
+        raw_text = str(extracted.get("raw_text") or extracted.get("name") or "")
+        candidates = match_catalog_candidates(
+            db,
+            barcode=extracted.get("barcode"),
+            approval_number=extracted.get("approval_number"),
+            query_name=extracted.get("name"),
+            top_k=3,
+        )
+        return _build_fields_and_response(
+            db=db,
+            family_id=family_id,
+            mode="single",
+            stages=["single_multimodal_extract", "catalog_fuzzy_match", "anti_hallucination_check"],
+            raw_ocr_text=raw_text,
+            extracted=extracted,
+            candidates=candidates,
+            require_ocr_evidence=False,
+        )
+
+    # mode == "pipeline"
+    if not settings.QWEN_API_KEY.strip() or not settings.DEEPSEEK_API_KEY.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="pipeline 模式需要同时配置 QWEN_API_KEY 与 DEEPSEEK_API_KEY，或在 .env 中切换 AI_RECOGNIZE_MODE=mock",
+        )
+
+    raw_ocr_text = await _call_qwen_ocr(image_url)
+    hint_barcode, hint_approval, hint_name = _extract_ocr_hints(raw_ocr_text)
+    candidates = match_catalog_candidates(
+        db,
+        barcode=hint_barcode,
+        approval_number=hint_approval,
+        query_name=hint_name or raw_ocr_text[:40],
+        top_k=3,
+    )
+
+    clean_messages = [
+        {
+            "role": "system",
+            "content": (
+                "你是医药信息结构化清洗专家。根据 Stage 1 药盒 OCR 原始文本和 Stage 2 本地标准库 Top-3 候选，"
+                "输出严格 JSON："
+                '{"name": str|null, "barcode": str|null, "approval_number": str|null, '
+                '"category": str|null, "target_group": "成人通用"|"儿童专用"|"老人慢病", '
+                '"unit": str|null, "open_shelf_days": int|null, "expire_date": "YYYY-MM-DD"|null}。'
+                "硬性约束：expire_date 必须严格来自 OCR 原文，模糊或缺失必须返回 null，严禁编造！"
+            ),
+        },
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "stage1_ocr_text": raw_ocr_text,
+                    "stage2_catalog_candidates": candidates,
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
+    extracted = await _call_deepseek_json(clean_messages)
+    # Re-match if DeepSeek extracted a cleaner drug name / barcode than Stage 1 heuristics
+    if not candidates:
+        candidates = match_catalog_candidates(
+            db,
+            barcode=extracted.get("barcode"),
+            approval_number=extracted.get("approval_number"),
+            query_name=extracted.get("name"),
+            top_k=3,
+        )
+
+    return _build_fields_and_response(
+        db=db,
+        family_id=family_id,
+        mode="pipeline",
+        stages=[
+            "stage1_qwen_vl_ocr",
+            "stage2_catalog_top3_match",
+            "stage3_deepseek_structure_clean",
+            "anti_hallucination_check",
+        ],
+        raw_ocr_text=raw_ocr_text,
+        extracted=extracted,
+        candidates=candidates,
+        require_ocr_evidence=True,
+    )

@@ -1,0 +1,23 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local secrets & SQLite database files
+backend/.env
+backend/*.db
+backend/*.db-journal
+backend/*.db-wal
+backend/*.db-shm
+
+# Frontend & OS artifacts
+node_modules/
+dist/
+frontend/.env
+frontend/.env.local
+frontend/dist/
+.DS_Store
+Thumbs.db

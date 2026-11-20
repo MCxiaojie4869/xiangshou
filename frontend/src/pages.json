@@ -1,0 +1,58 @@
+{
+  "pages": [
+    {
+      "path": "pages/home/index",
+      "style": {
+        "navigationBarTitleText": "箱守药箱"
+      }
+    },
+    {
+      "path": "pages/login/index",
+      "style": {
+        "navigationBarTitleText": "箱守 · 登录"
+      }
+    },
+    {
+      "path": "pages/medicine-detail/index",
+      "style": {
+        "navigationBarTitleText": "药品详情"
+      }
+    },
+    {
+      "path": "pages/medicine-form/index",
+      "style": {
+        "navigationBarTitleText": "录入药品"
+      }
+    },
+    {
+      "path": "pages/recognize-confirm/index",
+      "style": {
+        "navigationBarTitleText": "识别结果核对"
+      }
+    },
+    {
+      "path": "pages/restock/index",
+      "style": {
+        "navigationBarTitleText": "补货清单"
+      }
+    },
+    {
+      "path": "pages/logs/index",
+      "style": {
+        "navigationBarTitleText": "操作流水"
+      }
+    },
+    {
+      "path": "pages/family/index",
+      "style": {
+        "navigationBarTitleText": "家庭空间"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "white",
+    "navigationBarTitleText": "箱守",
+    "navigationBarBackgroundColor": "#0D7A6F",
+    "backgroundColor": "#F6F8F7"
+  }
+}

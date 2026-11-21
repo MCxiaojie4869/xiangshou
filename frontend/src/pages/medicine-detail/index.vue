@@ -21,6 +21,7 @@ import {
   formatQty,
   getTodayIso,
 } from "@/utils/format";
+import { getCategoryIcon } from "@/utils/safetyGuides";
 
 const userStore = useUserStore();
 
@@ -241,9 +242,18 @@ function confirmDeleteMedicine(): void {
 
     <template v-else-if="detail">
       <!-- 主档案卡片 -->
-      <view class="card profile-card">
+      <view class="card profile-card xs-fade-up">
         <view class="profile-top">
-          <text class="med-title">{{ detail.name }}</text>
+          <view class="title-with-icon">
+            <view class="cat-icon-box">
+              <image
+                :src="getCategoryIcon(detail.category)"
+                class="cat-icon"
+                mode="aspectFit"
+              />
+            </view>
+            <text class="med-title">{{ detail.name }}</text>
+          </view>
           <StatusBadge :status="detail.status" />
         </view>
 
@@ -282,13 +292,13 @@ function confirmDeleteMedicine(): void {
 
         <view class="primary-actions">
           <button
-            class="btn-primary take-btn"
+            class="btn-primary take-btn xs-pressable"
             :disabled="detail.available_qty <= 0"
             @click="openTakeModal"
           >
             快速取用 (FEFO)
           </button>
-          <button class="btn-outline batch-btn" @click="goAddBatch">
+          <button class="btn-outline batch-btn xs-pressable" @click="goAddBatch">
             + 补录批次
           </button>
         </view>
@@ -324,8 +334,8 @@ function confirmDeleteMedicine(): void {
     </template>
 
     <!-- FEFO 取用弹窗 -->
-    <view v-if="showTakeModal && detail" class="modal-mask" @click.self="showTakeModal = false">
-      <view class="modal-card">
+    <view v-if="showTakeModal && detail" class="modal-mask xs-mask-in" @click.self="showTakeModal = false">
+      <view class="modal-card xs-pop-in">
         <text class="modal-title">快速取用（FEFO 先到期先出）</text>
         <text class="modal-desc">
           {{ detail.name }} · 当前未过期可用余量：{{ formatQty(detail.available_qty) }} {{ detail.unit || "" }}
@@ -373,10 +383,10 @@ function confirmDeleteMedicine(): void {
     <!-- FEFO 扣减结果展示弹窗 -->
     <view
       v-if="showTakeResultModal && takeResult"
-      class="modal-mask"
+      class="modal-mask xs-mask-in"
       @click.self="showTakeResultModal = false"
     >
-      <view class="modal-card">
+      <view class="modal-card xs-pop-in">
         <text class="modal-title">FEFO 自动扣减完成</text>
         <text class="modal-desc">
           本次共取用 {{ formatQty(takeResult.total_deducted) }}，剩余可用 {{ formatQty(takeResult.remaining_available_qty) }}：
@@ -409,10 +419,10 @@ function confirmDeleteMedicine(): void {
     <!-- 标记开封弹窗 -->
     <view
       v-if="showOpenModal && targetBatch"
-      class="modal-mask"
+      class="modal-mask xs-mask-in"
       @click.self="showOpenModal = false"
     >
-      <view class="modal-card">
+      <view class="modal-card xs-pop-in">
         <text class="modal-title">标记开封与效期折算</text>
         <text class="modal-desc">
           批次 #{{ targetBatch.id }} · 原包装效期：{{ targetBatch.expire_date }}
@@ -489,10 +499,10 @@ function confirmDeleteMedicine(): void {
     <!-- 过期/废弃清理弹窗 -->
     <view
       v-if="showDiscardModal && targetBatch"
-      class="modal-mask"
+      class="modal-mask xs-mask-in"
       @click.self="showDiscardModal = false"
     >
-      <view class="modal-card">
+      <view class="modal-card xs-pop-in">
         <text class="modal-title">
           {{ targetBatch.status === "EXPIRED" ? "过期批次清理" : "废弃批次清理" }}
         </text>
@@ -550,14 +560,38 @@ function confirmDeleteMedicine(): void {
 
 .profile-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 10px;
 }
 
+.title-with-icon {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.cat-icon-box {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background-color: #EDF7F5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cat-icon {
+  width: 21px;
+  height: 21px;
+}
+
 .med-title {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
   color: var(--text-main);
   flex: 1;

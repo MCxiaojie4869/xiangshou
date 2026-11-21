@@ -11,6 +11,7 @@ class FamilyMemberOut(BaseModel):
     id: int
     username: str
     nickname: str
+    avatar_url: str | None = None
     role: str
     created_at: datetime
 
@@ -51,3 +52,23 @@ class UpdateFamilyRequest(BaseModel):
         if isinstance(value, str):
             return value.strip()
         return value
+
+
+class LeaveFamilyRequest(BaseModel):
+    """Optional custom name for the new personal family created upon leaving."""
+
+    new_family_name: str | None = Field(default=None, max_length=100)
+
+    @field_validator("new_family_name", mode="before")
+    @classmethod
+    def strip_new_family_name(cls, value: str | None) -> str | None:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+
+class TransferAdminRequest(BaseModel):
+    """Request to transfer family administrator privileges to another member."""
+
+    target_user_id: int = Field(gt=0)

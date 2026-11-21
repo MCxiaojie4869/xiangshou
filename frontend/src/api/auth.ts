@@ -1,8 +1,10 @@
 import { request } from "@/api/request";
 import type {
+  ChangePasswordPayload,
   LoginPayload,
   RegisterPayload,
   TokenResponse,
+  UpdateProfilePayload,
   UserOut,
 } from "@/api/types";
 
@@ -29,5 +31,25 @@ export function getMeApi(silentError = false): Promise<UserOut> {
     url: "/api/auth/me",
     method: "GET",
     silentError,
+  });
+}
+
+export function updateProfileApi(
+  payload: UpdateProfilePayload,
+): Promise<UserOut> {
+  return request<UserOut>({
+    url: "/api/auth/me",
+    method: "PATCH",
+    data: payload,
+  });
+}
+
+export function changePasswordApi(
+  payload: ChangePasswordPayload,
+): Promise<{ message: string }> {
+  return request<{ message: string }>({
+    url: "/api/auth/change-password",
+    method: "POST",
+    data: payload,
   });
 }

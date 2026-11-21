@@ -11,15 +11,15 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <view class="empty-card">
+  <view class="empty-card xs-fade-up">
     <view class="empty-mark">
-      <text class="empty-mark-text">+</text>
+      <image src="/static/icons/tab-home-active.png" class="empty-icon" mode="aspectFit" />
     </view>
     <text class="empty-title">{{ title }}</text>
     <text v-if="description" class="empty-desc">{{ description }}</text>
     <button
       v-if="actionText"
-      class="btn-outline empty-btn"
+      class="btn-outline empty-btn xs-pressable"
       @click="emit('action')"
     >
       {{ actionText }}
@@ -31,7 +31,7 @@ const emit = defineEmits<{
 .empty-card {
   background-color: var(--bg-card);
   border: 1px dashed var(--border-line);
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 28px 18px;
   display: flex;
   flex-direction: column;
@@ -41,9 +41,9 @@ const emit = defineEmits<{
 }
 
 .empty-mark {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
   background-color: var(--color-primary-soft);
   display: flex;
   align-items: center;
@@ -51,10 +51,9 @@ const emit = defineEmits<{
   margin-bottom: 4px;
 }
 
-.empty-mark-text {
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--color-primary);
+.empty-icon {
+  width: 30px;
+  height: 30px;
 }
 
 .empty-title {

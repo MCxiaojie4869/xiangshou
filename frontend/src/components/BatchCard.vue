@@ -30,12 +30,13 @@ const remainingText = computed(() =>
 
 <template>
   <view
-    class="batch-card"
+    class="batch-card xs-fade-up"
     :class="{
       'is-depleted': isDepleted,
       'is-expired': !isDepleted && isExpired,
       'is-urgent': !isDepleted && batch.status === 'URGENT',
     }"
+    :style="{ animationDelay: `${Math.min(index, 8) * 45}ms` }"
   >
     <view class="batch-top">
       <view class="batch-title-row">
@@ -83,13 +84,13 @@ const remainingText = computed(() =>
       <template v-else>
         <button
           v-if="!isExpired"
-          class="action-btn action-open-btn"
+          class="action-btn action-open-btn xs-pressable"
           @click="emit('open', batch)"
         >
           {{ isOpened ? "修改开封" : "标记开封" }}
         </button>
         <button
-          class="action-btn action-discard-btn"
+          class="action-btn action-discard-btn xs-pressable"
           @click="emit('discard', batch)"
         >
           {{ isExpired ? "过期清理" : "废弃清理" }}

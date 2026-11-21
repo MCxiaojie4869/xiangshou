@@ -48,7 +48,7 @@ function goHome(): void {
 
 <template>
   <view v-if="ready" class="page-shell">
-    <view class="card summary-card">
+    <view class="card summary-card xs-fade-up">
       <view class="summary-top">
         <text class="summary-title">家庭智能补货清单</text>
         <text class="summary-count">
@@ -74,10 +74,11 @@ function goHome(): void {
 
     <view v-else class="restock-list">
       <view
-        v-for="item in medicineStore.restockList"
+        v-for="(item, idx) in medicineStore.restockList"
         :key="item.id"
-        class="card restock-card"
+        class="card restock-card xs-fade-up"
         :class="{ 'is-zero': item.available_qty <= 0 }"
+        :style="{ animationDelay: `${Math.min(idx, 8) * 40}ms` }"
       >
         <view class="item-top">
           <text class="item-name">{{ item.name }}</text>
@@ -118,10 +119,10 @@ function goHome(): void {
         </view>
 
         <view class="item-actions">
-          <button class="btn-outline detail-btn" @click="goDetail(item)">
+          <button class="btn-outline detail-btn xs-pressable" @click="goDetail(item)">
             查看详情
           </button>
-          <button class="btn-primary restock-btn" @click="goAddBatch(item)">
+          <button class="btn-primary restock-btn xs-pressable" @click="goAddBatch(item)">
             去补录批次
           </button>
         </view>

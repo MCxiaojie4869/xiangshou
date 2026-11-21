@@ -1,0 +1,112 @@
+/* 箱守（XiangShou）全局微动效库 — 仅使用 transform/opacity 保证 H5 与微信小程序 60fps 流畅 */
+
+@keyframes xsFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes xsFadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes xsPopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.94) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes xsSheetUp {
+  0% {
+    opacity: 0.4;
+    transform: translateY(100%);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes xsFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes xsFabPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.42;
+  }
+  70% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+}
+
+@keyframes xsDotPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.32);
+    opacity: 0.55;
+  }
+}
+
+.xs-fade-up {
+  animation: xsFadeUp 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.xs-mask-in {
+  animation: xsFadeIn 0.2s ease-out both;
+}
+
+.xs-pop-in {
+  animation: xsPopIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.xs-sheet-up {
+  animation: xsSheetUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.xs-float {
+  animation: xsFloat 3.6s ease-in-out infinite;
+}
+
+.xs-pressable {
+  transition: transform 0.14s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.xs-pressable:active {
+  transform: scale(0.975);
+}
+
+.xs-dot-pulse {
+  animation: xsDotPulse 1.9s ease-in-out infinite;
+}

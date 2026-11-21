@@ -2,37 +2,97 @@
 import { computed, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { lookupBarcodeApi } from "@/api/catalog";
-import { getRecognizeConfigApi, recognizeBoxApi } from "@/api/recognize";
-import type { MedicineListItem, RecognizeConfigOut } from "@/api/types";
+import { listMedicinesApi } from "@/api/medicine";
+import type { MedicineListItem } from "@/api/types";
 import BottomNav from "@/components/BottomNav.vue";
 import EmptyState from "@/components/EmptyState.vue";
+import SafetyGuideModal from "@/components/SafetyGuideModal.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { useMedicineStore } from "@/stores/medicine";
 import { useRecognizeStore } from "@/stores/recognize";
 import { useUserStore } from "@/stores/user";
 import { TARGET_GROUPS, formatQty, formatRemainingText } from "@/utils/format";
-import { compressImageToBase64, createMockDemoThumbnail } from "@/utils/image";
+import { getCategoryIcon } from "@/utils/safetyGuides";
 
 const userStore = useUserStore();
 const medicineStore = useMedicineStore();
 const recognizeStore = useRecognizeStore();
 
 const ready = ref(false);
+const currentSlide = ref(0);
+const noticeSourceMedicines = ref<MedicineListItem[]>([]);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
-// Smart intake modals
-const showPhotoModal = ref(false);
-const showBarcodeModal = ref(false);
-const recognizeConfig = ref<RecognizeConfigOut>({
-  mode: "mock",
-  qwen_configured: false,
-  deepseek_configured: false,
-  barcode_api_configured: false,
+const greetingText = computed(() => {
+  const hour = new Date().getHours();
+  if (hour < 12) return "上午好";
+  if (hour < 18) return "下午好";
+  return "晚上好";
 });
-const recognizing = ref(false);
-const recognizeStepText = ref("");
-const barcodeInput = ref("");
-const lookingUpBarcode = ref(false);
+
+const avatarChar = computed(() => {
+  const nick = userStore.user?.nickname || userStore.user?.username || "箱";
+  return nick.slice(0, 1).toUpperCase();
+});
+
+const healthScore = computed(() => {
+  const dash = medicineStore.dashboard;
+  if (!dash || dash.active_batches <= 0) return 100;
+  const weighted =
+    dash.safe_count * 1.0 +
+    dash.warning_count * 0.65 +
+    dash.urgent_count * 0.25;
+  return Math.max(0, Math.min(100, Math.round((weighted / dash.active_batches) * 100)));
+});
+
+const healthHeadline = computed(() => {
+  const dash = medicineStore.dashboard;
+  if (!dash) return "正在检测药箱效期健康状态";
+  if (dash.expired_count > 0 || dash.urgent_count > 0) {
+    return `${dash.expired_count} 批已过期 · ${dash.urgent_count} 批紧急预警待关注`;
+  }
+  if (dash.warning_count > 0) {
+    return `${dash.warning_count} 批进入临期关注期，建议优先取用`;
+  }
+  return "全库效期状态良好，可安心居家备药";
+});
+
+interface NoticeItem {
+  medId: number;
+  name: string;
+  label: string;
+  tone: "expired" | "urgent" | "warning";
+}
+
+const urgentNotices = computed<NoticeItem[]>(() => {
+  const list: NoticeItem[] = [];
+  for (const med of noticeSourceMedicines.value) {
+    if (med.status === "EXPIRED") {
+      list.push({
+        medId: med.id,
+        name: med.name,
+        label: `含 ${Math.max(1, med.expired_batch_count)} 个已过期批次待清理`,
+        tone: "expired",
+      });
+    } else if (med.status === "URGENT") {
+      list.push({
+        medId: med.id,
+        name: med.name,
+        label: `紧急预警 · ${formatRemainingText(med.nearest_remaining_days)}`,
+        tone: "urgent",
+      });
+    } else if (med.is_low_stock) {
+      list.push({
+        medId: med.id,
+        name: med.name,
+        label: `库存偏低（可用 ${formatQty(med.available_qty)} ${med.unit || ""}）`,
+        tone: "warning",
+      });
+    }
+    if (list.length >= 6) break;
+  }
+  return list;
+});
 
 const categoryOptions = computed(() => [
   "全部分类",
@@ -61,6 +121,11 @@ onShow(async () => {
   ready.value = true;
   try {
     await medicineStore.refreshHome();
+    if (!medicineStore.hasActiveFilters) {
+      noticeSourceMedicines.value = medicineStore.medicines;
+    } else {
+      noticeSourceMedicines.value = await listMedicinesApi({});
+    }
   } catch {
     // error toast handled by request wrapper
   }
@@ -111,656 +176,924 @@ function handleResetFilters(): void {
   medicineStore.fetchMedicines();
 }
 
+function onSwiperChange(e: { detail: { current: number } }): void {
+  currentSlide.value = Number(e.detail.current || 0);
+}
+
+function handleHealthBannerTap(): void {
+  const dash = medicineStore.dashboard;
+  if (dash && dash.expired_count > 0) {
+    medicineStore.statusFilter = "EXPIRED";
+  } else if (dash && dash.urgent_count > 0) {
+    medicineStore.statusFilter = "URGENT";
+  } else {
+    medicineStore.resetFilters();
+  }
+  medicineStore.fetchMedicines();
+}
+
+function handleScanQuickAction(): void {
+  /* #ifdef H5 */
+  recognizeStore.openBarcodeModal();
+  /* #endif */
+
+  /* #ifndef H5 */
+  uni.scanCode({
+    scanType: ["barCode", "qrCode"],
+    success: async (res) => {
+      const code = (res.result || "").trim();
+      if (!code) return;
+      try {
+        const lookup = await lookupBarcodeApi(code);
+        recognizeStore.setBarcodeResult(lookup);
+        uni.navigateTo({ url: "/pages/recognize-confirm/index" });
+      } catch {
+        // handled in request wrapper
+      }
+    },
+    fail: () => {
+      recognizeStore.openBarcodeModal();
+    },
+  });
+  /* #endif */
+}
+
 function goAddMedicine(): void {
   uni.navigateTo({ url: "/pages/medicine-form/index?mode=create" });
 }
 
+function goDetailById(medId: number): void {
+  uni.navigateTo({ url: `/pages/medicine-detail/index?id=${medId}` });
+}
+
 function goDetail(med: MedicineListItem): void {
-  uni.navigateTo({ url: `/pages/medicine-detail/index?id=${med.id}` });
+  goDetailById(med.id);
 }
 
 function goRestock(): void {
   uni.reLaunch({ url: "/pages/restock/index" });
 }
 
-async function openPhotoModal(): Promise<void> {
-  showPhotoModal.value = true;
-  try {
-    recognizeConfig.value = await getRecognizeConfigApi();
-  } catch {
-    // keep default mock badge if offline/error
-  }
-}
-
-async function runPhotoRecognition(
-  imageBase64: string,
-  previewThumb: string,
-  mockSample?: string,
-): Promise<void> {
-  recognizing.value = true;
-  recognizeStepText.value = "正在识别药盒文字…";
-  const stageTimer = setTimeout(() => {
-    if (recognizing.value) {
-      recognizeStepText.value = "正在核对标准药品库…";
-    }
-  }, 450);
-
-  try {
-    const res = await recognizeBoxApi({
-      image_base64: imageBase64,
-      mock_sample: mockSample,
-    });
-    recognizeStore.setPhotoResult(previewThumb, res);
-    showPhotoModal.value = false;
-    uni.navigateTo({ url: "/pages/recognize-confirm/index" });
-  } catch {
-    // error toast handled by request wrapper
-  } finally {
-    clearTimeout(stageTimer);
-    recognizing.value = false;
-    recognizeStepText.value = "";
-  }
-}
-
-function choosePhotoAndRecognize(): void {
-  uni.chooseImage({
-    count: 1,
-    sizeType: ["compressed", "original"],
-    sourceType: ["album", "camera"],
-    success: async (res) => {
-      const path = res.tempFilePaths?.[0];
-      if (!path) return;
-      recognizing.value = true;
-      recognizeStepText.value = "正在压缩优化药盒照片…";
-      try {
-        const compressed = await compressImageToBase64(path, 1280, 0.8);
-        await runPhotoRecognition(compressed, compressed);
-      } catch (err) {
-        recognizing.value = false;
-        recognizeStepText.value = "";
-        uni.showToast({
-          title: err instanceof Error ? err.message : "图片处理失败",
-          icon: "none",
-        });
-      }
-    },
-  });
-}
-
-async function runMockDemoSample(
-  sample: "eye_drop" | "blur_expiry" | "new_otc",
-  title: string,
-  subtitle: string,
-): Promise<void> {
-  const thumb = createMockDemoThumbnail(title, subtitle);
-  await runPhotoRecognition(thumb, thumb, sample);
-}
-
-function handleScanEntry(): void {
-  /* #ifdef H5 */
-  barcodeInput.value = "";
-  showBarcodeModal.value = true;
-  /* #endif */
-
-  /* #ifndef H5 */
-  uni.scanCode({
-    scanType: ["barCode", "qrCode"],
-    success: (res) => {
-      if (res.result) {
-        submitBarcodeLookup(res.result);
-      }
-    },
-    fail: () => {
-      barcodeInput.value = "";
-      showBarcodeModal.value = true;
-    },
-  });
-  /* #endif */
-}
-
-async function submitBarcodeLookup(codeArg?: string): Promise<void> {
-  const code = (codeArg ?? barcodeInput.value).trim();
-  if (!code) {
-    uni.showToast({ title: "请输入 69 条形码", icon: "none" });
-    return;
-  }
-  lookingUpBarcode.value = true;
-  try {
-    const res = await lookupBarcodeApi(code);
-    recognizeStore.setBarcodeResult(res);
-    showBarcodeModal.value = false;
-    uni.navigateTo({ url: "/pages/recognize-confirm/index" });
-  } catch {
-    // handled in request wrapper
-  } finally {
-    lookingUpBarcode.value = false;
-  }
+function goFamily(): void {
+  uni.reLaunch({ url: "/pages/family/index" });
 }
 </script>
 
 <template>
-  <view v-if="ready" class="page-shell">
-    <view class="top-header">
-      <view class="header-left">
-        <text class="family-name">
-          {{ userStore.user?.family?.name || "家庭药箱" }}
-        </text>
-        <view class="user-meta-row">
-          <text class="user-name">{{ userStore.user?.nickname }}</text>
-          <text class="role-tag">
-            {{ userStore.isAdmin ? "管理员" : "成员" }}
-          </text>
+  <view v-if="ready" class="home-page">
+    <!-- Tier 1: 弧形医疗青绿渐变头 -->
+    <view class="hero-header">
+      <view class="header-top">
+        <view class="header-brand-row">
+          <view class="header-avatar xs-pressable" @click="goFamily">
+            <image
+              v-if="userStore.user?.avatar_url"
+              :src="userStore.user.avatar_url"
+              mode="aspectFill"
+              class="header-avatar-img"
+            />
+            <text v-else class="header-avatar-text">{{ avatarChar }}</text>
+          </view>
+          <view class="header-left">
+            <text class="family-title">
+              {{ userStore.user?.family?.name || "家庭智能药箱" }}
+            </text>
+            <view class="greeting-row">
+              <text class="greeting-text">
+                {{ greetingText }}，{{ userStore.user?.nickname }}
+              </text>
+              <text class="role-pill">
+                {{ userStore.isAdmin ? "管理员" : "成员" }}
+              </text>
+            </view>
+          </view>
+        </view>
+        <view class="header-manual-pill xs-pressable" @click="goAddMedicine">
+          <text class="manual-pill-text">+ 建档</text>
         </view>
       </view>
-      <button class="btn-primary add-btn" @click="goAddMedicine">
-        + 手动录入
-      </button>
     </view>
 
-    <!-- 智能入库快捷入口 -->
-    <view class="intake-bar">
-      <view class="intake-btn intake-photo" @click="openPhotoModal">
-        <text class="intake-title">拍照识药盒</text>
-        <text class="intake-sub">AI 识别 + 标准库纠偏</text>
-      </view>
-      <view class="intake-btn intake-scan" @click="handleScanEntry">
-        <text class="intake-title">扫码录入</text>
-        <text class="intake-sub">69 码秒查与缓存沉淀</text>
-      </view>
-    </view>
+    <view class="home-body">
+      <!-- Tier 2: 智能健康轮播图 -->
+      <view class="swiper-shell xs-fade-up">
+        <swiper
+          class="hero-swiper"
+          autoplay
+          circular
+          :indicator-dots="false"
+          :interval="4500"
+          :duration="450"
+          @change="onSwiperChange"
+        >
+          <!-- Banner 1: 实时药箱健康度 -->
+          <swiper-item @click="handleHealthBannerTap">
+            <view class="banner-slide">
+              <image src="/static/banners/banner-health.jpg" class="banner-bg" mode="aspectFill" />
+              <view class="banner-content banner-light">
+                <text class="banner-tag tag-on-dark">药箱实时体检</text>
+                <view class="score-row">
+                  <text class="banner-title">健康度</text>
+                  <text class="score-num">{{ healthScore }}%</text>
+                </view>
+                <view class="score-bar-track">
+                  <view class="score-bar-fill" :style="{ width: `${healthScore}%` }" />
+                </view>
+                <text class="banner-sub">{{ healthHeadline }}</text>
+                <text class="banner-cta cta-on-dark">立即巡检 →</text>
+              </view>
+            </view>
+          </swiper-item>
 
-    <!-- 四色状态看板 -->
-    <view class="stats-grid">
+          <!-- Banner 2: AI 拍照识药盒 -->
+          <swiper-item @click="recognizeStore.openPhotoModal()">
+            <view class="banner-slide">
+              <image src="/static/banners/banner-ai.jpg" class="banner-bg" mode="aspectFill" />
+              <view class="banner-content banner-light">
+                <text class="banner-tag tag-on-dark">AI 防错入库</text>
+                <text class="banner-title">拍一拍药盒 3 秒建档</text>
+                <text class="banner-sub">150 种常备药标准库纠偏 · 杜绝编造效期</text>
+                <text class="banner-cta cta-on-dark">立即拍照识药 →</text>
+              </view>
+            </view>
+          </swiper-item>
+
+          <!-- Banner 3: 安全用药科普 -->
+          <swiper-item @click="recognizeStore.openSafetyGuide()">
+            <view class="banner-slide">
+              <image src="/static/banners/banner-expiry.jpg" class="banner-bg" mode="aspectFill" />
+              <view class="banner-content banner-dark">
+                <text class="banner-tag tag-amber">开封效期折算</text>
+                <text class="banner-title-dark">滴眼液开封仅 28 天有效</text>
+                <text class="banner-sub-dark">包装效期 ≠ 开封后有效期，及时标记防误用</text>
+                <text class="banner-cta cta-on-light">查看安全贴士 →</text>
+              </view>
+            </view>
+          </swiper-item>
+
+          <!-- Banner 4: 家庭共享守护 -->
+          <swiper-item @click="goFamily">
+            <view class="banner-slide">
+              <image src="/static/banners/banner-family.jpg" class="banner-bg" mode="aspectFill" />
+              <view class="banner-content banner-dark">
+                <text class="banner-tag tag-teal">家庭共享空间</text>
+                <text class="banner-title-dark">一人建档 全家共享药箱</text>
+                <text class="banner-sub-dark">儿童退烧 · 老人慢病分区管理，同步更新</text>
+                <text class="banner-cta cta-on-light">管理家庭成员 →</text>
+              </view>
+            </view>
+          </swiper-item>
+        </swiper>
+
+        <view class="swiper-dots">
+          <view
+            v-for="idx in [0, 1, 2, 3]"
+            :key="idx"
+            class="swiper-dot"
+            :class="{ 'is-active': currentSlide === idx }"
+          />
+        </view>
+      </view>
+
+      <!-- Tier 3: 实时紧急提醒滚播条 -->
       <view
-        class="stat-card stat-total"
-        :class="{ 'is-selected': medicineStore.statusFilter === '' }"
-        @click="toggleStatusFilter('')"
+        v-if="urgentNotices.length > 0"
+        class="notice-bar xs-fade-up"
+        style="animation-delay: 50ms"
       >
-        <text class="stat-label">在库总数</text>
-        <text class="stat-num">
-          {{ medicineStore.dashboard?.total_medicines ?? 0 }}
-        </text>
-        <text class="stat-sub">
-          共 {{ medicineStore.dashboard?.active_batches ?? 0 }} 个在库批次
-        </text>
-      </view>
-
-      <view
-        class="stat-card stat-warning"
-        :class="{ 'is-selected': medicineStore.statusFilter === 'WARNING' }"
-        @click="toggleStatusFilter('WARNING')"
-      >
-        <text class="stat-label">临期关注</text>
-        <text class="stat-num">
-          {{ medicineStore.dashboard?.warning_count ?? 0 }}
-        </text>
-        <text class="stat-sub">31~90 天到期批次</text>
-      </view>
-
-      <view
-        class="stat-card stat-urgent"
-        :class="{ 'is-selected': medicineStore.statusFilter === 'URGENT' }"
-        @click="toggleStatusFilter('URGENT')"
-      >
-        <text class="stat-label">紧急预警</text>
-        <text class="stat-num">
-          {{ medicineStore.dashboard?.urgent_count ?? 0 }}
-        </text>
-        <text class="stat-sub">30 天内到期批次</text>
-      </view>
-
-      <view
-        class="stat-card stat-expired"
-        :class="{ 'is-selected': medicineStore.statusFilter === 'EXPIRED' }"
-        @click="toggleStatusFilter('EXPIRED')"
-      >
-        <text class="stat-label">已过期批次</text>
-        <text class="stat-num">
-          {{ medicineStore.dashboard?.expired_count ?? 0 }}
-        </text>
-        <text class="stat-sub">点击筛选待清理</text>
-      </view>
-    </view>
-
-    <!-- 低库存补货提示条 -->
-    <view
-      v-if="(medicineStore.dashboard?.low_stock_count ?? 0) > 0"
-      class="restock-banner"
-      @click="goRestock"
-    >
-      <text class="restock-banner-text">
-        当前有 {{ medicineStore.dashboard?.low_stock_count }} 种药品低于预警库存，点击查看补货清单 →
-      </text>
-    </view>
-
-    <!-- 搜索栏 -->
-    <view class="search-bar">
-      <input
-        v-model="medicineStore.keyword"
-        class="search-input"
-        type="text"
-        placeholder="搜索药名 / 69码 / 存放位置..."
-        confirm-type="search"
-        @input="handleKeywordInput"
-        @confirm="medicineStore.fetchMedicines()"
-      />
-      <text
-        v-if="medicineStore.keyword"
-        class="search-clear"
-        @click="clearKeyword"
-      >
-        清空
-      </text>
-      <button
-        class="search-btn"
-        @click="medicineStore.fetchMedicines()"
-      >
-        搜索
-      </button>
-    </view>
-
-    <!-- 多维筛选栏 -->
-    <view class="filter-section">
-      <scroll-view class="chip-scroll" scroll-x>
-        <view class="chip-row">
-          <text
-            class="filter-chip"
-            :class="{ 'is-active': medicineStore.targetGroup === '' }"
-            @click="selectTargetGroup('')"
+        <view class="notice-left">
+          <image src="/static/icons/act-bell.png" class="notice-bell" mode="aspectFit" />
+          <view class="notice-dot xs-dot-pulse" />
+        </view>
+        <swiper
+          class="notice-swiper"
+          vertical
+          autoplay
+          circular
+          :interval="3200"
+          :duration="400"
+        >
+          <swiper-item
+            v-for="item in urgentNotices"
+            :key="item.medId"
+            @click="goDetailById(item.medId)"
           >
-            全部人群
-          </text>
-          <text
-            v-for="tg in TARGET_GROUPS"
-            :key="tg"
-            class="filter-chip"
-            :class="{ 'is-active': medicineStore.targetGroup === tg }"
-            @click="selectTargetGroup(tg)"
-          >
-            {{ tg }}
-          </text>
-        </view>
-      </scroll-view>
-
-      <view class="picker-row">
-        <picker
-          mode="selector"
-          :range="categoryOptions"
-          :value="categoryIndex"
-          @change="onCategoryChange"
-        >
-          <view class="picker-pill">
-            <text class="picker-text">
-              分类：{{ medicineStore.category || "全部" }} ▾
-            </text>
-          </view>
-        </picker>
-
-        <picker
-          mode="selector"
-          :range="locationOptions"
-          :value="locationIndex"
-          @change="onLocationChange"
-        >
-          <view class="picker-pill">
-            <text class="picker-text">
-              位置：{{ medicineStore.location || "全部" }} ▾
-            </text>
-          </view>
-        </picker>
-
-        <text
-          v-if="medicineStore.hasActiveFilters"
-          class="reset-link"
-          @click="handleResetFilters"
-        >
-          重置
-        </text>
+            <view class="notice-row">
+              <text class="notice-text">
+                <text class="notice-med">{{ item.name }}</text> · {{ item.label }}
+              </text>
+              <text class="notice-arrow">去处理 ›</text>
+            </view>
+          </swiper-item>
+        </swiper>
       </view>
-    </view>
 
-    <!-- 药品列表 -->
-    <view v-if="medicineStore.loading && medicineStore.medicines.length === 0" class="loading-box">
-      <text class="loading-text">正在加载药箱库存...</text>
-    </view>
-
-    <EmptyState
-      v-else-if="medicineStore.medicines.length === 0"
-      :title="medicineStore.hasActiveFilters ? '没有符合条件的药品' : '家庭药箱暂无药品'"
-      :description="medicineStore.hasActiveFilters ? '可以尝试调整搜索关键词或筛选条件' : '点击下方按钮录入第一种常备药'"
-      :action-text="medicineStore.hasActiveFilters ? '重置全部筛选' : '+ 录入第一种药品'"
-      @action="medicineStore.hasActiveFilters ? handleResetFilters() : goAddMedicine()"
-    />
-
-    <view v-else class="med-list">
-      <view
-        v-for="med in medicineStore.medicines"
-        :key="med.id"
-        class="card med-card"
-        @click="goDetail(med)"
-      >
-        <view class="med-top">
-          <text class="med-name">{{ med.name }}</text>
-          <StatusBadge :status="med.status" size="sm" />
-        </view>
-
-        <view class="med-tags">
-          <text class="meta-tag">{{ med.category }}</text>
-          <text class="meta-tag">{{ med.location }}</text>
-          <text class="meta-tag">{{ med.target_group }}</text>
-          <text v-if="med.is_low_stock" class="low-stock-tag">需补货</text>
-        </view>
-
-        <view class="med-bottom">
-          <view class="qty-info">
-            <text class="qty-label">可用余量：</text>
-            <text class="qty-value">
-              {{ formatQty(med.available_qty) }} {{ med.unit || "" }}
-            </text>
-            <text class="batch-count-text">（{{ med.batch_count }} 批）</text>
+      <!-- Tier 4A: 四宫格图标金刚区 -->
+      <view class="quick-grid xs-fade-up" style="animation-delay: 90ms">
+        <view class="quick-item xs-pressable" @click="recognizeStore.openPhotoModal()">
+          <view class="quick-icon-box box-teal">
+            <image src="/static/icons/act-camera.png" class="quick-icon" mode="aspectFit" />
           </view>
+          <text class="quick-label">拍照识药</text>
+        </view>
 
-          <view class="expiry-summary">
+        <view class="quick-item xs-pressable" @click="handleScanQuickAction">
+          <view class="quick-icon-box box-teal">
+            <image src="/static/icons/act-scan.png" class="quick-icon" mode="aspectFit" />
+          </view>
+          <text class="quick-label">扫码录入</text>
+        </view>
+
+        <view class="quick-item xs-pressable" @click="goRestock">
+          <view class="quick-icon-box box-amber">
+            <image src="/static/icons/act-restock.png" class="quick-icon" mode="aspectFit" />
             <text
-              v-if="med.nearest_expire_date"
-              class="nearest-text"
-              :class="{
-                'text-urgent': med.status === 'URGENT' || med.status === 'EXPIRED',
-                'text-warning': med.status === 'WARNING',
-              }"
+              v-if="(medicineStore.dashboard?.low_stock_count ?? 0) > 0"
+              class="quick-badge"
             >
-              最近截止 {{ med.nearest_expire_date }} ·
-              {{ formatRemainingText(med.nearest_remaining_days) }}
+              {{ medicineStore.dashboard?.low_stock_count }}
             </text>
-            <text v-else class="nearest-text">暂无在库批次</text>
           </view>
+          <text class="quick-label">补货清单</text>
         </view>
 
-        <view v-if="med.expired_batch_count > 0" class="med-expired-tip">
-          <text class="med-expired-tip-text">
-            含 {{ med.expired_batch_count }} 个已过期批次待清理
+        <view class="quick-item xs-pressable" @click="recognizeStore.openSafetyGuide()">
+          <view class="quick-icon-box box-teal">
+            <image src="/static/icons/act-guide.png" class="quick-icon" mode="aspectFit" />
+          </view>
+          <text class="quick-label">用药科普</text>
+        </view>
+      </view>
+
+      <!-- Tier 4B: 紧凑四色状态条 -->
+      <view class="stats-strip xs-fade-up" style="animation-delay: 130ms">
+        <view
+          class="stat-pill pill-total xs-pressable"
+          :class="{ 'is-selected': medicineStore.statusFilter === '' }"
+          @click="toggleStatusFilter('')"
+        >
+          <text class="stat-num">{{ medicineStore.dashboard?.total_medicines ?? 0 }}</text>
+          <text class="stat-label">在库种类</text>
+        </view>
+
+        <view
+          class="stat-pill pill-warning xs-pressable"
+          :class="{ 'is-selected': medicineStore.statusFilter === 'WARNING' }"
+          @click="toggleStatusFilter('WARNING')"
+        >
+          <text class="stat-num">{{ medicineStore.dashboard?.warning_count ?? 0 }}</text>
+          <text class="stat-label">临期关注</text>
+        </view>
+
+        <view
+          class="stat-pill pill-urgent xs-pressable"
+          :class="{ 'is-selected': medicineStore.statusFilter === 'URGENT' }"
+          @click="toggleStatusFilter('URGENT')"
+        >
+          <text class="stat-num">{{ medicineStore.dashboard?.urgent_count ?? 0 }}</text>
+          <text class="stat-label">紧急预警</text>
+        </view>
+
+        <view
+          class="stat-pill pill-expired xs-pressable"
+          :class="{ 'is-selected': medicineStore.statusFilter === 'EXPIRED' }"
+          @click="toggleStatusFilter('EXPIRED')"
+        >
+          <text class="stat-num">{{ medicineStore.dashboard?.expired_count ?? 0 }}</text>
+          <text class="stat-label">已过期</text>
+        </view>
+      </view>
+
+      <!-- Tier 5: 搜索栏 + 多维筛选 + 药品卡片列表 -->
+      <view class="search-bar xs-fade-up" style="animation-delay: 160ms">
+        <image src="/static/icons/act-search.png" class="search-icon" mode="aspectFit" />
+        <input
+          v-model="medicineStore.keyword"
+          class="search-input"
+          type="text"
+          placeholder="搜索药名 / 69码 / 存放位置..."
+          confirm-type="search"
+          @input="handleKeywordInput"
+          @confirm="medicineStore.fetchMedicines()"
+        />
+        <text
+          v-if="medicineStore.keyword"
+          class="search-clear"
+          @click="clearKeyword"
+        >
+          清空
+        </text>
+        <button class="search-btn xs-pressable" @click="medicineStore.fetchMedicines()">
+          搜索
+        </button>
+      </view>
+
+      <view class="filter-section">
+        <scroll-view class="chip-scroll" scroll-x>
+          <view class="chip-row">
+            <text
+              class="filter-chip"
+              :class="{ 'is-active': medicineStore.targetGroup === '' }"
+              @click="selectTargetGroup('')"
+            >
+              全部人群
+            </text>
+            <text
+              v-for="tg in TARGET_GROUPS"
+              :key="tg"
+              class="filter-chip"
+              :class="{ 'is-active': medicineStore.targetGroup === tg }"
+              @click="selectTargetGroup(tg)"
+            >
+              {{ tg }}
+            </text>
+          </view>
+        </scroll-view>
+
+        <view class="picker-row">
+          <picker
+            mode="selector"
+            :range="categoryOptions"
+            :value="categoryIndex"
+            @change="onCategoryChange"
+          >
+            <view class="picker-pill">
+              <text class="picker-text">
+                分类：{{ medicineStore.category || "全部" }} ▾
+              </text>
+            </view>
+          </picker>
+
+          <picker
+            mode="selector"
+            :range="locationOptions"
+            :value="locationIndex"
+            @change="onLocationChange"
+          >
+            <view class="picker-pill">
+              <text class="picker-text">
+                位置：{{ medicineStore.location || "全部" }} ▾
+              </text>
+            </view>
+          </picker>
+
+          <text
+            v-if="medicineStore.hasActiveFilters"
+            class="reset-link"
+            @click="handleResetFilters"
+          >
+            重置筛选
           </text>
         </view>
       </view>
+
+      <view v-if="medicineStore.loading && medicineStore.medicines.length === 0" class="loading-box">
+        <text class="loading-text">正在加载药箱库存...</text>
+      </view>
+
+      <EmptyState
+        v-else-if="medicineStore.medicines.length === 0"
+        :title="medicineStore.hasActiveFilters ? '没有符合条件的药品' : '家庭药箱暂无药品'"
+        :description="medicineStore.hasActiveFilters ? '可以尝试调整搜索关键词或筛选条件' : '点击下方中间 + 按钮拍照识药或手动录入'"
+        :action-text="medicineStore.hasActiveFilters ? '重置全部筛选' : '+ 录入第一种药品'"
+        @action="medicineStore.hasActiveFilters ? handleResetFilters() : goAddMedicine()"
+      />
+
+      <view v-else class="med-list">
+        <view
+          v-for="(med, idx) in medicineStore.medicines"
+          :key="med.id"
+          class="card med-card xs-fade-up xs-pressable"
+          :class="`accent-${med.status.toLowerCase()}`"
+          :style="{ animationDelay: `${Math.min(idx, 8) * 38}ms` }"
+          @click="goDetail(med)"
+        >
+          <view class="med-top">
+            <view class="med-title-group">
+              <view class="cat-icon-box">
+                <image
+                  :src="getCategoryIcon(med.category)"
+                  class="cat-icon"
+                  mode="aspectFit"
+                />
+              </view>
+              <text class="med-name">{{ med.name }}</text>
+            </view>
+            <StatusBadge :status="med.status" size="sm" />
+          </view>
+
+          <view class="med-tags">
+            <text class="meta-tag">{{ med.category }}</text>
+            <text class="meta-tag">{{ med.location }}</text>
+            <text class="meta-tag">{{ med.target_group }}</text>
+            <text v-if="med.is_low_stock" class="low-stock-tag">需补货</text>
+          </view>
+
+          <view class="med-bottom">
+            <view class="qty-info">
+              <text class="qty-label">可用余量：</text>
+              <text class="qty-value">
+                {{ formatQty(med.available_qty) }} {{ med.unit || "" }}
+              </text>
+              <text class="batch-count-text">（{{ med.batch_count }} 批）</text>
+            </view>
+
+            <view class="expiry-summary">
+              <text
+                v-if="med.nearest_expire_date"
+                class="nearest-text"
+                :class="{
+                  'text-urgent': med.status === 'URGENT' || med.status === 'EXPIRED',
+                  'text-warning': med.status === 'WARNING',
+                }"
+              >
+                {{ med.nearest_expire_date }} ·
+                {{ formatRemainingText(med.nearest_remaining_days) }}
+              </text>
+              <text v-else class="nearest-text">暂无在库批次</text>
+            </view>
+          </view>
+
+          <view v-if="med.expired_batch_count > 0" class="med-expired-tip">
+            <text class="med-expired-tip-text">
+              含 {{ med.expired_batch_count }} 个已过期批次待清理
+            </text>
+          </view>
+        </view>
+      </view>
     </view>
+
+    <SafetyGuideModal />
 
     <BottomNav
       active="home"
       :restock-count="medicineStore.dashboard?.low_stock_count ?? 0"
     />
-
-    <!-- 拍照识药盒弹窗 -->
-    <view
-      v-if="showPhotoModal"
-      class="modal-mask"
-      @click.self="!recognizing && (showPhotoModal = false)"
-    >
-      <view class="modal-card">
-        <view class="modal-head-row">
-          <text class="modal-title">拍照识药盒（防幻觉核对）</text>
-          <text class="mode-pill">
-            {{
-              recognizeConfig.mode === "pipeline"
-                ? "双模型流水线"
-                : recognizeConfig.mode === "single"
-                  ? "单模型"
-                  : "Mock 演示"
-            }}
-          </text>
-        </view>
-
-        <view v-if="recognizing" class="progress-box">
-          <text class="progress-title">{{ recognizeStepText }}</text>
-          <text class="progress-sub">
-            将先核对 150 条本地标准药库，再跳转人工确认页
-          </text>
-        </view>
-
-        <template v-else>
-          <text class="modal-desc">
-            上传药盒正面/侧面清晰照片，系统自动压缩（长边 ≤1280px）并结合标准库生成结构化表单。
-          </text>
-
-          <button class="btn-primary modal-full-btn" @click="choosePhotoAndRecognize">
-            选择 / 拍摄药盒照片
-          </button>
-
-          <view v-if="recognizeConfig.mode === 'mock'" class="mock-demo-box">
-            <text class="mock-demo-title">答辩演示模拟样本（Mock 模式）：</text>
-            <button
-              class="mock-sample-btn"
-              @click="
-                runMockDemoSample(
-                  'eye_drop',
-                  '玻璃酸钠滴眼液 0.1%',
-                  '国药准字H20150001 · 开封28天有效',
-                )
-              "
-            >
-              演示①：玻璃酸钠滴眼液（含开封28天建议）
-            </button>
-            <button
-              class="mock-sample-btn"
-              @click="
-                runMockDemoSample(
-                  'blur_expiry',
-                  '芬必得 布洛芬缓释胶囊',
-                  '钢印反光模糊 · 触发防幻觉红框核对',
-                )
-              "
-            >
-              演示②：芬必得钢印模糊（别名纠偏+防幻觉红框）
-            </button>
-            <button
-              class="mock-sample-btn"
-              @click="
-                runMockDemoSample(
-                  'new_otc',
-                  '999 感冒灵颗粒 10g×9袋',
-                  '国药准字Z44021940 · 6901234561015',
-                )
-              "
-            >
-              演示③：999感冒灵（标准库新建药品）
-            </button>
-          </view>
-
-          <button class="btn-outline modal-close-btn" @click="showPhotoModal = false">
-            关闭
-          </button>
-        </template>
-      </view>
-    </view>
-
-    <!-- 69码扫码/调试弹窗 -->
-    <view
-      v-if="showBarcodeModal"
-      class="modal-mask"
-      @click.self="!lookingUpBarcode && (showBarcodeModal = false)"
-    >
-      <view class="modal-card">
-        <text class="modal-title">69 条形码查重入库</text>
-        <text class="modal-desc">
-          依次检索家庭药箱历史 → 本地 150 条标准库 → 外部 API 缓存沉淀：
-        </text>
-
-        <input
-          v-model="barcodeInput"
-          class="modal-barcode-input"
-          type="text"
-          placeholder="输入 13 位 69 条形码（如 6901234561015）"
-          @confirm="submitBarcodeLookup()"
-        />
-
-        <view class="barcode-presets">
-          <text class="preset-label">快速测试 69 码：</text>
-          <view class="preset-chips">
-            <text
-              class="preset-chip"
-              @click="barcodeInput = '6901234560028'"
-            >
-              6901234560028（家庭已有）
-            </text>
-            <text
-              class="preset-chip"
-              @click="barcodeInput = '6901234561015'"
-            >
-              6901234561015（999感冒灵）
-            </text>
-            <text
-              class="preset-chip"
-              @click="barcodeInput = '6999999999999'"
-            >
-              6999999999999（未命中）
-            </text>
-          </view>
-        </view>
-
-        <view class="modal-btn-row">
-          <button
-            class="btn-outline modal-half-btn"
-            @click="showBarcodeModal = false"
-          >
-            取消
-          </button>
-          <button
-            class="btn-primary modal-half-btn"
-            :disabled="lookingUpBarcode"
-            @click="submitBarcodeLookup()"
-          >
-            {{ lookingUpBarcode ? "查询中..." : "查询并核对入库" }}
-          </button>
-        </view>
-      </view>
-    </view>
   </view>
 </template>
 
 <style scoped>
-.top-header {
+.home-page {
+  min-height: 100vh;
+  background-color: var(--bg-page);
+  padding-bottom: 92px;
+}
+
+.hero-header {
+  background: linear-gradient(135deg, #0D7A6F 0%, #149688 100%);
+  padding: 16px 16px 42px;
+  border-radius: 0 0 22px 22px;
+}
+
+.header-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 12px;
+}
+
+.header-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.header-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background-color: rgba(255, 255, 255, 0.22);
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.header-avatar-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 50%;
+}
+
+.header-avatar-text {
+  font-size: 16px;
+  font-weight: 700;
+  color: #FFFFFF;
 }
 
 .header-left {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
 }
 
-.family-name {
-  font-size: 18px;
+.family-title {
+  font-size: 19px;
   font-weight: 700;
-  color: var(--text-main);
+  color: #FFFFFF;
 }
 
-.user-meta-row {
+.greeting-row {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-.user-name {
+.greeting-text {
   font-size: 12px;
-  color: var(--text-secondary);
+  color: rgba(255, 255, 255, 0.9);
 }
 
-.role-tag {
+.role-pill {
   font-size: 10px;
   font-weight: 600;
-  color: var(--color-primary-dark);
-  background-color: var(--color-primary-soft);
-  padding: 1px 6px;
-  border-radius: 6px;
+  color: #FFFFFF;
+  background-color: rgba(255, 255, 255, 0.2);
+  padding: 1px 7px;
+  border-radius: 999px;
 }
 
-.add-btn {
-  height: 36px;
-  line-height: 36px;
-  font-size: 13px;
-  padding: 0 14px;
+.header-manual-pill {
+  background-color: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  padding: 6px 12px;
+  cursor: pointer;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
-.stats-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
-  margin-bottom: 10px;
+.manual-pill-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: #FFFFFF;
 }
 
-.stat-card {
-  background-color: #FFFFFF;
-  border: 1px solid var(--border-line);
-  border-radius: 12px;
-  padding: 11px 12px;
+.home-body {
+  padding: 0 14px;
+}
+
+.swiper-shell {
+  position: relative;
+  margin-top: -28px;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 8px 22px rgba(10, 77, 70, 0.14);
+  margin-bottom: 12px;
+}
+
+.swiper-dots {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  background-color: rgba(17, 24, 22, 0.28);
+  padding: 4px 8px;
+  border-radius: 999px;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.swiper-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.55);
+  transition: width 0.25s ease, background-color 0.25s ease;
+}
+
+.swiper-dot.is-active {
+  width: 16px;
+  background-color: #FFFFFF;
+}
+
+.hero-swiper {
+  width: 100%;
+  height: 156px;
+}
+
+.banner-slide {
+  position: relative;
+  width: 100%;
+  height: 156px;
+  overflow: hidden;
   cursor: pointer;
 }
 
-.stat-card.is-selected {
-  box-shadow: 0 0 0 2px currentColor;
+.banner-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
-.stat-total {
-  color: var(--color-primary);
+.banner-content {
+  position: relative;
+  z-index: 2;
+  width: 60%;
+  height: 100%;
+  padding: 14px 14px 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
 }
 
-.stat-total .stat-num {
+.banner-tag {
+  align-self: flex-start;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.tag-on-dark {
+  background-color: rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+}
+
+.tag-amber {
+  background-color: #FEF3C7;
+  color: var(--status-warning);
+}
+
+.tag-teal {
+  background-color: #CCF0EA;
   color: var(--color-primary-dark);
 }
 
-.stat-warning {
+.score-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.banner-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #FFFFFF;
+  line-height: 1.25;
+}
+
+.score-num {
+  font-size: 24px;
+  font-weight: 800;
+  color: #FFFFFF;
+  line-height: 1.1;
+}
+
+.score-bar-track {
+  width: 82%;
+  height: 5px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.28);
+  overflow: hidden;
+  margin: 2px 0;
+}
+
+.score-bar-fill {
+  height: 100%;
+  background-color: #FFFFFF;
+  border-radius: 999px;
+  transition: width 0.5s ease;
+}
+
+.banner-sub {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.9);
+  line-height: 1.35;
+}
+
+.banner-title-dark {
+  font-size: 16px;
+  font-weight: 700;
+  color: #0A4D46;
+  line-height: 1.25;
+}
+
+.banner-sub-dark {
+  font-size: 11px;
+  color: #3C4D47;
+  line-height: 1.35;
+}
+
+.banner-cta {
+  align-self: flex-start;
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+
+.cta-on-dark {
+  background-color: #FFFFFF;
+  color: var(--color-primary-dark);
+}
+
+.cta-on-light {
+  background-color: var(--color-primary);
+  color: #FFFFFF;
+}
+
+.notice-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background-color: #FFFBF2;
+  border: 1px solid #F2D3A0;
+  border-radius: 10px;
+  padding: 0 10px;
+  height: 36px;
+  margin-bottom: 12px;
+}
+
+.notice-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.notice-bell {
+  width: 16px;
+  height: 16px;
+}
+
+.notice-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--status-urgent);
+}
+
+.notice-swiper {
+  flex: 1;
+  height: 34px;
+}
+
+.notice-row {
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.notice-text {
+  flex: 1;
+  font-size: 12px;
+  color: var(--status-warning);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notice-med {
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.notice-arrow {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  flex-shrink: 0;
+}
+
+.quick-grid {
+  background-color: #FFFFFF;
+  border: 1px solid var(--border-line);
+  border-radius: 14px;
+  padding: 12px 8px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.quick-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.quick-icon-box {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.box-teal {
+  background-color: #EDF7F5;
+}
+
+.box-amber {
+  background-color: #FEF7E6;
+}
+
+.quick-icon {
+  width: 24px;
+  height: 24px;
+}
+
+.quick-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background-color: var(--status-urgent);
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+.quick-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.stats-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.stat-pill {
+  background-color: #FFFFFF;
+  border: 1px solid var(--border-line);
+  border-radius: 10px;
+  padding: 8px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  cursor: pointer;
+}
+
+.stat-pill.is-selected {
+  box-shadow: 0 0 0 2px currentColor;
+}
+
+.pill-total {
+  color: var(--color-primary);
+}
+
+.pill-total .stat-num {
+  color: var(--color-primary-dark);
+}
+
+.pill-warning {
   color: var(--status-warning);
   background-color: #FFFDF7;
 }
 
-.stat-urgent {
+.pill-urgent {
   color: var(--status-urgent);
   background-color: #FFF9F9;
 }
 
-.stat-expired {
+.pill-expired {
   color: var(--status-expired);
   background-color: #FDF2F2;
   border-color: #ECC0C0;
 }
 
+.stat-num {
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
 .stat-label {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
-}
-
-.stat-num {
-  font-size: 22px;
-  font-weight: 700;
-  line-height: 1.25;
-}
-
-.stat-sub {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.restock-banner {
-  background-color: #FEF7E6;
-  border: 1px solid #F2CC8F;
-  border-radius: 10px;
-  padding: 9px 12px;
-  margin-bottom: 10px;
-  cursor: pointer;
-}
-
-.restock-banner-text {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--status-warning);
 }
 
 .search-bar {
@@ -770,8 +1103,14 @@ async function submitBarcodeLookup(codeArg?: string): Promise<void> {
   background-color: #FFFFFF;
   border: 1px solid var(--border-line);
   border-radius: 10px;
-  padding: 4px 6px 4px 12px;
+  padding: 4px 6px 4px 10px;
   margin-bottom: 10px;
+}
+
+.search-icon {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
 }
 
 .search-input {
@@ -879,28 +1218,72 @@ async function submitBarcodeLookup(codeArg?: string): Promise<void> {
 
 .med-card {
   cursor: pointer;
+  border-left-width: 4px;
+}
+
+.accent-safe {
+  border-left-color: var(--status-safe);
+}
+
+.accent-warning {
+  border-left-color: var(--status-warning);
+}
+
+.accent-urgent,
+.accent-expired {
+  border-left-color: var(--status-urgent);
+}
+
+.accent-empty {
+  border-left-color: var(--border-line);
 }
 
 .med-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 8px;
 }
 
+.med-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.cat-icon-box {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background-color: #F2F7F5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cat-icon {
+  width: 19px;
+  height: 19px;
+}
+
 .med-name {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--text-main);
-  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .med-tags {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 10px;
+  margin-bottom: 9px;
 }
 
 .meta-tag {
@@ -974,206 +1357,5 @@ async function submitBarcodeLookup(codeArg?: string): Promise<void> {
   font-size: 11px;
   font-weight: 600;
   color: var(--status-expired);
-}
-
-.intake-bar {
-  display: flex;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.intake-btn {
-  flex: 1;
-  border-radius: 12px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  cursor: pointer;
-}
-
-.intake-photo {
-  background-color: var(--color-primary);
-  color: #FFFFFF;
-}
-
-.intake-scan {
-  background-color: #FFFFFF;
-  border: 1px solid var(--color-primary);
-  color: var(--color-primary-dark);
-}
-
-.intake-title {
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.intake-sub {
-  font-size: 11px;
-  opacity: 0.88;
-}
-
-.modal-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  background-color: rgba(17, 24, 22, 0.52);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-
-.modal-card {
-  width: 100%;
-  max-width: 440px;
-  background-color: #FFFFFF;
-  border-radius: 14px;
-  padding: 18px;
-  box-shadow: 0 12px 32px rgba(17, 24, 22, 0.18);
-}
-
-.modal-head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.modal-title {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--text-main);
-}
-
-.mode-pill {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--color-primary-dark);
-  background-color: var(--color-primary-soft);
-  padding: 2px 8px;
-  border-radius: 999px;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.modal-desc {
-  display: block;
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin: 6px 0 12px;
-}
-
-.progress-box {
-  padding: 24px 12px;
-  text-align: center;
-  background-color: #F4F9F8;
-  border: 1px solid #C2DED9;
-  border-radius: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.progress-title {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--color-primary-dark);
-}
-
-.progress-sub {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.modal-full-btn {
-  width: 100%;
-  margin-bottom: 12px;
-}
-
-.mock-demo-box {
-  background-color: #F8FAF9;
-  border: 1px solid var(--border-line);
-  border-radius: 10px;
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.mock-demo-title {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-secondary);
-}
-
-.mock-sample-btn {
-  margin: 0;
-  min-height: 36px;
-  line-height: 1.4;
-  padding: 6px 10px;
-  background-color: #FFFFFF;
-  border: 1px solid var(--border-line);
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-main);
-  text-align: left;
-}
-
-.modal-close-btn {
-  width: 100%;
-  height: 38px;
-  line-height: 36px;
-  font-size: 13px;
-}
-
-.modal-barcode-input {
-  width: 100%;
-  height: 40px;
-  background-color: #F9FBFA;
-  border: 1px solid var(--border-line);
-  border-radius: 9px;
-  padding: 0 12px;
-  font-size: 14px;
-  margin-bottom: 10px;
-}
-
-.barcode-presets {
-  margin-bottom: 14px;
-}
-
-.preset-label {
-  display: block;
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-bottom: 6px;
-}
-
-.preset-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.preset-chip {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 4px 8px;
-  border-radius: 999px;
-  background-color: #EEF3F1;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.modal-btn-row {
-  display: flex;
-  gap: 10px;
-}
-
-.modal-half-btn {
-  flex: 1;
 }
 </style>

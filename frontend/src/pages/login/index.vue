@@ -78,15 +78,19 @@ async function quickAdminLogin(): Promise<void> {
 
 <template>
   <view class="login-page">
-    <view class="brand-header">
-      <view class="brand-logo">
-        <text class="brand-logo-plus">+</text>
+    <view class="brand-header xs-fade-up">
+      <view class="hero-frame xs-float">
+        <image
+          src="/static/banners/login-hero.jpg"
+          class="hero-img"
+          mode="aspectFill"
+        />
       </view>
       <text class="brand-title">箱守 XiangShou</text>
-      <text class="brand-subtitle">家庭智能药箱管理系统</text>
+      <text class="brand-subtitle">家庭智能药箱管理系统 · 守住每一粒药的有效期</text>
     </view>
 
-    <view class="card auth-card">
+    <view class="card auth-card xs-fade-up" style="animation-delay: 80ms">
       <view class="mode-tabs">
         <view
           class="mode-tab"
@@ -140,7 +144,7 @@ async function quickAdminLogin(): Promise<void> {
       </view>
 
       <button
-        class="btn-primary submit-btn"
+        class="btn-primary submit-btn xs-pressable"
         :disabled="submitting"
         @click="handleSubmit"
       >
@@ -148,26 +152,26 @@ async function quickAdminLogin(): Promise<void> {
       </button>
     </view>
 
-    <view class="card demo-card">
+    <view class="card demo-card xs-fade-up" style="animation-delay: 150ms">
       <view class="demo-header">
         <text class="demo-title">答辩演示快捷入口</text>
         <text class="demo-tag">Demo</text>
       </view>
       <text class="demo-desc">
-        预置 18 种常见家庭药品、多批号及开封折算测试数据（家庭邀请码 XS2026）：
+        预置 18 种常见家庭药品、150 条标准药库及开封折算数据（邀请码 XS2026）：
       </text>
 
       <view class="demo-btn-row">
-        <button class="demo-fill-btn" @click="fillDemo('admin')">
+        <button class="demo-fill-btn xs-pressable" @click="fillDemo('admin')">
           填入管理员账号 (admin / 123456)
         </button>
-        <button class="demo-fill-btn" @click="fillDemo('member')">
+        <button class="demo-fill-btn xs-pressable" @click="fillDemo('member')">
           填入家人账号 (member / 123456)
         </button>
       </view>
 
       <button
-        class="btn-outline quick-login-btn"
+        class="btn-outline quick-login-btn xs-pressable"
         :disabled="submitting"
         @click="quickAdminLogin"
       >
@@ -181,10 +185,10 @@ async function quickAdminLogin(): Promise<void> {
 .login-page {
   min-height: 100vh;
   background-color: var(--bg-page);
-  padding: 28px 16px 32px;
+  padding: 20px 16px 32px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .brand-header {
@@ -192,25 +196,22 @@ async function quickAdminLogin(): Promise<void> {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding: 8px 0 4px;
+  padding: 4px 0 2px;
 }
 
-.brand-logo {
-  width: 56px;
-  height: 56px;
-  border-radius: 16px;
-  background-color: var(--color-primary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.hero-frame {
+  width: 96px;
+  height: 96px;
+  border-radius: 28px;
+  overflow: hidden;
+  border: 2px solid #D5EAE6;
+  box-shadow: 0 8px 20px rgba(13, 122, 111, 0.14);
   margin-bottom: 10px;
 }
 
-.brand-logo-plus {
-  color: #FFFFFF;
-  font-size: 32px;
-  font-weight: 700;
-  line-height: 1;
+.hero-img {
+  width: 100%;
+  height: 100%;
 }
 
 .brand-title {
@@ -220,7 +221,7 @@ async function quickAdminLogin(): Promise<void> {
 }
 
 .brand-subtitle {
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text-secondary);
   margin-top: 2px;
 }
@@ -247,6 +248,7 @@ async function quickAdminLogin(): Promise<void> {
   font-weight: 600;
   color: var(--text-secondary);
   cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 .mode-tab.is-active {

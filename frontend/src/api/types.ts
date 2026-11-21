@@ -12,6 +12,7 @@ export interface UserOut {
   id: number;
   username: string;
   nickname: string;
+  avatar_url: string | null;
   family_id: number;
   role: "admin" | "member" | string;
   created_at: string;
@@ -35,10 +36,29 @@ export interface LoginPayload {
   password: string;
 }
 
+export interface UpdateProfilePayload {
+  nickname?: string;
+  avatar_url?: string | null;
+}
+
+export interface ChangePasswordPayload {
+  old_password: string;
+  new_password: string;
+}
+
+export interface LeaveFamilyPayload {
+  new_family_name?: string;
+}
+
+export interface TransferAdminPayload {
+  target_user_id: number;
+}
+
 export interface FamilyMemberOut {
   id: number;
   username: string;
   nickname: string;
+  avatar_url: string | null;
   role: "admin" | "member" | string;
   created_at: string;
 }

@@ -1,4 +1,12 @@
-from app.schemas.auth import FamilyBrief, LoginRequest, RegisterRequest, TokenResponse, UserOut
+from app.schemas.auth import (
+    ChangePasswordRequest,
+    FamilyBrief,
+    LoginRequest,
+    RegisterRequest,
+    TokenResponse,
+    UpdateProfileRequest,
+    UserOut,
+)
 from app.schemas.batch import (
     BatchCreate,
     BatchDiscardRequest,
@@ -11,6 +19,8 @@ from app.schemas.family import (
     FamilyDetailOut,
     FamilyMemberOut,
     JoinFamilyRequest,
+    LeaveFamilyRequest,
+    TransferAdminRequest,
     UpdateFamilyRequest,
 )
 from app.schemas.medicine import (
@@ -39,9 +49,13 @@ __all__ = [
     "FamilyBrief",
     "UserOut",
     "TokenResponse",
+    "UpdateProfileRequest",
+    "ChangePasswordRequest",
     "FamilyMemberOut",
     "FamilyDetailOut",
     "JoinFamilyRequest",
+    "LeaveFamilyRequest",
+    "TransferAdminRequest",
     "UpdateFamilyRequest",
     "BatchCreate",
     "BatchUpdate",

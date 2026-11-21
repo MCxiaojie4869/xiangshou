@@ -75,7 +75,7 @@ function formatDeltaText(log: UsageLogOut): string {
 
 <template>
   <view v-if="ready" class="page-shell">
-    <view class="card header-card">
+    <view class="card header-card xs-fade-up">
       <view class="header-top">
         <text class="header-title">家庭药箱操作流水</text>
         <text class="header-total">共 {{ total }} 条记录</text>
@@ -107,7 +107,12 @@ function formatDeltaText(log: UsageLogOut): string {
     />
 
     <view v-else class="log-list">
-      <view v-for="log in logs" :key="log.id" class="card log-card">
+      <view
+        v-for="(log, idx) in logs"
+        :key="log.id"
+        class="card log-card xs-fade-up"
+        :style="{ animationDelay: `${Math.min(idx, 10) * 32}ms` }"
+      >
         <view class="log-top">
           <view class="log-title-wrap">
             <text class="action-pill" :class="getActionMeta(log.action_type).badgeClass">

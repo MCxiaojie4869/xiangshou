@@ -9,6 +9,8 @@ onLaunch(() => {
 </script>
 
 <style>
+@import "./styles/animations.css";
+
 page,
 :root {
   --bg-page: #F6F8F7;

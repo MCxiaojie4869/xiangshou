@@ -637,6 +637,7 @@ function goFamily(): void {
   min-height: 100vh;
   background-color: var(--bg-page);
   padding-bottom: 92px;
+  padding-bottom: calc(92px + env(safe-area-inset-bottom));
 }
 
 .hero-header {

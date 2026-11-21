@@ -3,6 +3,12 @@ import { computed } from "vue";
 import type { ExpiryStatus } from "@/api/types";
 import { STATUS_META } from "@/utils/format";
 
+defineOptions({
+  options: {
+    styleIsolation: "apply-shared",
+  },
+});
+
 const props = withDefaults(
   defineProps<{
     status: ExpiryStatus;

@@ -4,6 +4,12 @@ import type { BatchOut } from "@/api/types";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { formatQty, formatRemainingText } from "@/utils/format";
 
+defineOptions({
+  options: {
+    styleIsolation: "apply-shared",
+  },
+});
+
 const props = defineProps<{
   batch: BatchOut;
   index: number;

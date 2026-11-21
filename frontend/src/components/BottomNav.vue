@@ -2,6 +2,12 @@
 import SmartIntakeSheet from "@/components/SmartIntakeSheet.vue";
 import { useRecognizeStore } from "@/stores/recognize";
 
+defineOptions({
+  options: {
+    styleIsolation: "apply-shared",
+  },
+});
+
 export type NavKey = "home" | "restock" | "logs" | "family";
 
 const props = withDefaults(
@@ -70,56 +76,60 @@ function handleFabClick(): void {
 
 <template>
   <view class="bottom-nav">
-    <view
-      v-for="item in leftTabs"
-      :key="item.key"
-      class="nav-item xs-pressable"
-      :class="{ 'is-active': item.key === active }"
-      @click="goTab(item)"
-    >
-      <view class="nav-icon-wrap">
-        <image
-          :src="item.key === active ? item.activeIcon : item.icon"
-          class="nav-icon"
-          mode="aspectFit"
-        />
-        <text
-          v-if="item.key === 'restock' && restockCount > 0"
-          class="nav-badge"
-        >
-          {{ restockCount > 99 ? "99+" : restockCount }}
-        </text>
-      </view>
-      <text class="nav-label">{{ item.label }}</text>
-    </view>
-
-    <!-- 中置微凸起智能入库圆钮 -->
-    <view class="fab-slot" @click="handleFabClick">
-      <view class="fab-pulse" />
+    <view class="bottom-nav-inner">
       <view
-        class="fab-circle xs-pressable"
-        :class="{ 'is-open': recognizeStore.intakeSheetOpen }"
+        v-for="item in leftTabs"
+        :key="item.key"
+        class="nav-item xs-pressable"
+        :class="{ 'is-active': item.key === active }"
+        @click="goTab(item)"
       >
-        <text class="fab-plus">+</text>
+        <view class="nav-icon-wrap">
+          <image
+            :src="item.key === active ? item.activeIcon : item.icon"
+            class="nav-icon"
+            mode="aspectFit"
+          />
+          <text
+            v-if="item.key === 'restock' && restockCount > 0"
+            class="nav-badge"
+          >
+            {{ restockCount > 99 ? "99+" : restockCount }}
+          </text>
+        </view>
+        <text class="nav-label">{{ item.label }}</text>
       </view>
-      <text class="fab-label">入库</text>
-    </view>
 
-    <view
-      v-for="item in rightTabs"
-      :key="item.key"
-      class="nav-item xs-pressable"
-      :class="{ 'is-active': item.key === active }"
-      @click="goTab(item)"
-    >
-      <view class="nav-icon-wrap">
-        <image
-          :src="item.key === active ? item.activeIcon : item.icon"
-          class="nav-icon"
-          mode="aspectFit"
-        />
+      <!-- 中置微凸起智能入库圆钮 -->
+      <view class="fab-slot" @click="handleFabClick">
+        <view class="fab-btn-wrap">
+          <view class="fab-pulse" />
+          <view
+            class="fab-circle xs-pressable"
+            :class="{ 'is-open': recognizeStore.intakeSheetOpen }"
+          >
+            <text class="fab-plus">+</text>
+          </view>
+        </view>
+        <text class="fab-label">入库</text>
       </view>
-      <text class="nav-label">{{ item.label }}</text>
+
+      <view
+        v-for="item in rightTabs"
+        :key="item.key"
+        class="nav-item xs-pressable"
+        :class="{ 'is-active': item.key === active }"
+        @click="goTab(item)"
+      >
+        <view class="nav-icon-wrap">
+          <image
+            :src="item.key === active ? item.activeIcon : item.icon"
+            class="nav-icon"
+            mode="aspectFit"
+          />
+        </view>
+        <text class="nav-label">{{ item.label }}</text>
+      </view>
     </view>
   </view>
 
@@ -133,15 +143,23 @@ function handleFabClick(): void {
   left: 0;
   right: 0;
   z-index: 40;
-  height: 64px;
+  height: auto;
+  box-sizing: border-box;
+  padding-bottom: constant(safe-area-inset-bottom);
   padding-bottom: env(safe-area-inset-bottom);
   background-color: #FFFFFF;
   border-top: 1px solid #DFEAE5;
   box-shadow: 0 -4px 16px rgba(17, 24, 22, 0.05);
+  overflow: visible;
+}
+
+.bottom-nav-inner {
+  width: 100%;
+  height: 60px;
   display: flex;
   align-items: center;
   justify-content: space-around;
-  overflow: visible;
+  box-sizing: border-box;
 }
 
 /* #ifdef H5 */
@@ -156,12 +174,14 @@ function handleFabClick(): void {
 
 .nav-item {
   flex: 1;
+  height: 60px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 2px;
-  padding: 6px 0;
+  gap: 3px;
+  padding: 0;
+  box-sizing: border-box;
   cursor: pointer;
 }
 
@@ -170,13 +190,14 @@ function handleFabClick(): void {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 26px;
+  width: 26px;
+  height: 24px;
 }
 
 .nav-icon {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
+  display: block;
   transition: transform 0.18s ease;
 }
 
@@ -186,12 +207,13 @@ function handleFabClick(): void {
 
 .nav-label {
   font-size: 11px;
+  line-height: 15px;
   font-weight: 600;
-  color: var(--text-muted);
+  color: var(--text-muted, #64746F);
 }
 
 .nav-item.is-active .nav-label {
-  color: var(--color-primary-dark);
+  color: var(--color-primary-dark, #0A4D46);
   font-weight: 700;
 }
 
@@ -203,7 +225,7 @@ function handleFabClick(): void {
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background-color: var(--status-urgent);
+  background-color: var(--status-urgent, #A61B1B);
   color: #FFFFFF;
   font-size: 10px;
   font-weight: 700;
@@ -213,35 +235,47 @@ function handleFabClick(): void {
 
 .fab-slot {
   flex: 1;
+  height: 60px;
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-end;
-  padding-bottom: 5px;
+  justify-content: center;
+  gap: 2px;
+  box-sizing: border-box;
   cursor: pointer;
+}
+
+.fab-btn-wrap {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  margin-top: -10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .fab-pulse {
   position: absolute;
-  top: -22px;
-  width: 50px;
-  height: 50px;
+  top: 0;
+  left: 0;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
-  background-color: var(--color-primary);
+  background-color: var(--color-primary, #0D7A6F);
   animation: xsFabPulse 2.8s ease-out infinite;
   pointer-events: none;
 }
 
 .fab-circle {
   position: relative;
-  margin-top: -24px;
-  width: 50px;
-  height: 50px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   background: linear-gradient(135deg, #0D7A6F 0%, #149688 100%);
-  border: 3px solid #FFFFFF;
-  box-shadow: 0 6px 16px rgba(13, 122, 111, 0.34);
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 5px 14px rgba(13, 122, 111, 0.3);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -255,16 +289,15 @@ function handleFabClick(): void {
 
 .fab-plus {
   color: #FFFFFF;
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 500;
   line-height: 1;
-  margin-top: -2px;
 }
 
 .fab-label {
   font-size: 11px;
+  line-height: 15px;
   font-weight: 700;
-  color: var(--color-primary-dark);
-  margin-top: 2px;
+  color: var(--color-primary-dark, #0A4D46);
 }
 </style>

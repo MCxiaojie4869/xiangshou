@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import type { CatalogCandidateOut } from "@/api/types";
 
+defineOptions({
+  options: {
+    styleIsolation: "apply-shared",
+  },
+});
+
 defineProps<{
   candidates: CatalogCandidateOut[];
   selectedId: number | null;

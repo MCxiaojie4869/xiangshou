@@ -2,6 +2,12 @@
 import { useRecognizeStore } from "@/stores/recognize";
 import { SAFETY_GUIDES } from "@/utils/safetyGuides";
 
+defineOptions({
+  options: {
+    styleIsolation: "apply-shared",
+  },
+});
+
 const recognizeStore = useRecognizeStore();
 </script>
 

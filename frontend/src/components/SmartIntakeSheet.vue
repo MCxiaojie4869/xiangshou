@@ -6,6 +6,12 @@ import type { RecognizeConfigOut } from "@/api/types";
 import { useRecognizeStore } from "@/stores/recognize";
 import { compressImageToBase64, createMockDemoThumbnail } from "@/utils/image";
 
+defineOptions({
+  options: {
+    styleIsolation: "apply-shared",
+  },
+});
+
 const recognizeStore = useRecognizeStore();
 
 const recognizeConfig = ref<RecognizeConfigOut>({

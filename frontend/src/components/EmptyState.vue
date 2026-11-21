@@ -1,4 +1,10 @@
 <script setup lang="ts">
+defineOptions({
+  options: {
+    styleIsolation: "apply-shared",
+  },
+});
+
 defineProps<{
   title: string;
   description?: string;

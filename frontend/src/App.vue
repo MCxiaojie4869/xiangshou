@@ -11,8 +11,7 @@ onLaunch(() => {
 <style>
 @import "./styles/animations.css";
 
-page,
-:root {
+page {
   --bg-page: #F6F8F7;
   --bg-card: #FFFFFF;
   --color-primary: #0D7A6F;
@@ -40,6 +39,30 @@ page,
   line-height: 1.5;
   box-sizing: border-box;
 }
+
+/* #ifdef H5 */
+:root {
+  --bg-page: #F6F8F7;
+  --bg-card: #FFFFFF;
+  --color-primary: #0D7A6F;
+  --color-primary-dark: #0A4D46;
+  --color-primary-soft: #E6F4F2;
+  --text-main: #111816;
+  --text-secondary: #3C4D47;
+  --text-muted: #64746F;
+  --border-line: #D2DDD8;
+  --status-safe: #0D7A6F;
+  --status-safe-bg: #E6F4F2;
+  --status-warning: #B45309;
+  --status-warning-bg: #FEF3C7;
+  --status-urgent: #A61B1B;
+  --status-urgent-bg: #FEE2E2;
+  --status-expired: #A61B1B;
+  --status-expired-bg: #FDE8E8;
+  --status-empty: #52635D;
+  --status-empty-bg: #ECEFED;
+}
+/* #endif */
 
 view,
 text,
@@ -77,6 +100,7 @@ uni-app {
   min-height: 100vh;
   background-color: var(--bg-page);
   padding: 14px 14px 92px;
+  padding-bottom: calc(92px + env(safe-area-inset-bottom));
 }
 
 .card {

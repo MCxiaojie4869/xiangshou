@@ -8,6 +8,25 @@ from app.database import init_db
 from app.routers import auth, batches, catalog, family, logs, medicines, recognize
 from app.services.scheduler import start_scheduler, stop_scheduler
 
+ALLOWED_METHOD_OVERRIDES = {"PATCH", "PUT", "DELETE"}
+
+
+class HTTPMethodOverrideMiddleware:
+    """Rewrite POST requests carrying X-HTTP-Method-Override for wx.request compatibility."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") == "http" and scope.get("method") == "POST":
+            for name, value in scope.get("headers", ()):
+                if name.lower() == b"x-http-method-override":
+                    override = value.decode("ascii", errors="ignore").strip().upper()
+                    if override in ALLOWED_METHOD_OVERRIDES:
+                        scope = {**scope, "method": override}
+                    break
+        await self.app(scope, receive, send)
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -26,6 +45,8 @@ app = FastAPI(
     version="0.3.0",
     lifespan=lifespan,
 )
+
+app.add_middleware(HTTPMethodOverrideMiddleware)
 
 raw_origins = settings.CORS_ORIGINS.strip()
 if raw_origins == "*":

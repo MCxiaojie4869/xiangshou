@@ -75,10 +75,18 @@ export function request<T>(options: RequestOptions): Promise<T> {
     }
   }
 
+  let requestMethod = method;
+  /* #ifndef H5 */
+  if (requestMethod === "PATCH") {
+    requestMethod = "POST";
+    headers["X-HTTP-Method-Override"] = "PATCH";
+  }
+  /* #endif */
+
   return new Promise<T>((resolve, reject) => {
     uni.request({
       url,
-      method: method as UniApp.RequestOptions["method"],
+      method: requestMethod as UniApp.RequestOptions["method"],
       data: options.data as UniApp.RequestOptions["data"],
       header: headers,
       success: (res) => {

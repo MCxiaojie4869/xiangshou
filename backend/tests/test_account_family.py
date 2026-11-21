@@ -298,3 +298,37 @@ def test_update_profile_avatar_lifecycle(client: TestClient):
     clear_null = client.patch("/api/auth/me", headers=_auth(token), json={"avatar_url": None})
     assert clear_null.status_code == 200
     assert clear_null.json()["avatar_url"] is None
+
+
+def test_http_method_override_for_mini_program_patch(client: TestClient):
+    data = _register(client, "wx_patch_user", "微信成员")
+    token = data["access_token"]
+
+    # WeChat Mini Program wx.request sends POST + X-HTTP-Method-Override: PATCH
+    me_res = client.post(
+        "/api/auth/me",
+        headers={**_auth(token), "X-HTTP-Method-Override": "PATCH"},
+        json={
+            "nickname": "小程序管理员",
+            "avatar_url": "/static/avatars/avatar-teal.png",
+        },
+    )
+    assert me_res.status_code == 200
+    assert me_res.json()["nickname"] == "小程序管理员"
+    assert me_res.json()["avatar_url"] == "/static/avatars/avatar-teal.png"
+
+    fam_res = client.post(
+        "/api/family",
+        headers={**_auth(token), "X-HTTP-Method-Override": "PATCH"},
+        json={"name": "微信测试家庭药箱"},
+    )
+    assert fam_res.status_code == 200
+    assert fam_res.json()["name"] == "微信测试家庭药箱"
+
+    # Unsupported override methods must be ignored (remain POST -> 405 Method Not Allowed)
+    bad_override = client.post(
+        "/api/auth/me",
+        headers={**_auth(token), "X-HTTP-Method-Override": "TRACE"},
+        json={"nickname": "不应该成功"},
+    )
+    assert bad_override.status_code == 405

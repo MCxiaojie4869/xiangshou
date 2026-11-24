@@ -49,6 +49,18 @@
       }
     },
     {
+      "path": "pages/family-space/index",
+      "style": {
+        "navigationBarTitleText": "家庭空间与邀请码"
+      }
+    },
+    {
+      "path": "pages/plans/index",
+      "style": {
+        "navigationBarTitleText": "每日用药计划"
+      }
+    },
+    {
       "path": "pages/profile/index",
       "style": {
         "navigationBarTitleText": "个人资料"

@@ -34,6 +34,14 @@ from app.schemas.health_profile import (
     HealthProfileOut,
     HealthProfileUpdateRequest,
 )
+from app.schemas.medication_plan import (
+    MedicationPlanCheckinRequest,
+    MedicationPlanCheckinResponse,
+    MedicationPlanCreate,
+    MedicationPlanOut,
+    MedicationPlanUpdate,
+    TodayPlansSummaryOut,
+)
 from app.schemas.batch import (
     BatchCreate,
     BatchDiscardRequest,
@@ -91,6 +99,12 @@ __all__ = [
     "HealthProfileCreateRequest",
     "HealthProfileOut",
     "HealthProfileUpdateRequest",
+    "MedicationPlanCreate",
+    "MedicationPlanUpdate",
+    "MedicationPlanOut",
+    "MedicationPlanCheckinRequest",
+    "MedicationPlanCheckinResponse",
+    "TodayPlansSummaryOut",
     "FamilyMemberOut",
     "FamilyDetailOut",
     "JoinFamilyRequest",

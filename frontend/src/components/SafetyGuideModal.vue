@@ -29,7 +29,7 @@ const recognizeStore = useRecognizeStore();
         </view>
       </view>
 
-      <scroll-view class="guide-scroll" scroll-y>
+      <scroll-view class="guide-scroll" scroll-y :show-scrollbar="false">
         <view class="guide-list">
           <view
             v-for="item in SAFETY_GUIDES"

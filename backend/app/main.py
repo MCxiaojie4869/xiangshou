@@ -14,6 +14,7 @@ from app.routers import (
     health_profiles,
     logs,
     medicines,
+    plans,
     recognize,
 )
 from app.services.scheduler import start_scheduler, stop_scheduler
@@ -86,6 +87,7 @@ app.include_router(logs.router)
 app.include_router(catalog.router)
 app.include_router(recognize.router)
 app.include_router(ai.router)
+app.include_router(plans.router)
 
 
 @app.get("/health", tags=["Health"])

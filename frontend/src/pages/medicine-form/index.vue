@@ -336,12 +336,12 @@ async function handleSubmit(): Promise<void> {
       </view>
 
       <view class="field-group">
-        <text class="field-label">低库存补货预警阈值</text>
+        <text class="field-label">低于多少提醒补货</text>
         <input
           v-model="medForm.minStock"
           class="field-input"
           type="number"
-          placeholder="可用库存 ≤ 该数值时提醒补货（默认 1）"
+          placeholder="剩余少于等于该数量时自动提醒补货（默认 1）"
         />
       </view>
 

@@ -3,13 +3,17 @@ import { computed, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { lookupBarcodeApi } from "@/api/catalog";
 import { listMedicinesApi } from "@/api/medicine";
-import type { MedicineListItem } from "@/api/types";
+import { checkinPlanApi, getTodayPlansApi } from "@/api/plans";
+import type { MedicineListItem, MedicationPlanOut, TodayPlansSummaryOut } from "@/api/types";
 import BottomNav from "@/components/BottomNav.vue";
 import EmptyState from "@/components/EmptyState.vue";
+import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
+import OnboardingGuideCard from "@/components/OnboardingGuideCard.vue";
 import SafetyGuideModal from "@/components/SafetyGuideModal.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { useMedicineStore } from "@/stores/medicine";
 import { useRecognizeStore } from "@/stores/recognize";
+import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import { TARGET_GROUPS, formatQty, formatRemainingText } from "@/utils/format";
 import { getCategoryIcon } from "@/utils/safetyGuides";
@@ -17,11 +21,47 @@ import { getCategoryIcon } from "@/utils/safetyGuides";
 const userStore = useUserStore();
 const medicineStore = useMedicineStore();
 const recognizeStore = useRecognizeStore();
+const uiStore = useUiStore();
 
 const ready = ref(false);
 const currentSlide = ref(0);
 const noticeSourceMedicines = ref<MedicineListItem[]>([]);
+const todayPlansSummary = ref<TodayPlansSummaryOut | null>(null);
+const checkingPlanId = ref<number | null>(null);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+const displayHomePlans = computed<MedicationPlanOut[]>(() =>
+  (todayPlansSummary.value?.plans || [])
+    .filter((p) => p.can_checkin)
+    .slice(0, 2),
+);
+
+const careHomePlans = computed<MedicationPlanOut[]>(() =>
+  (todayPlansSummary.value?.plans || [])
+    .filter((p) => p.can_checkin)
+    .slice(0, 3),
+);
+
+const actionableTotalCount = computed(
+  () =>
+    todayPlansSummary.value?.actionable_total ??
+    todayPlansSummary.value?.total_active ??
+    0,
+);
+
+const actionableCompletedCount = computed(
+  () =>
+    todayPlansSummary.value?.actionable_completed ??
+    todayPlansSummary.value?.completed_count ??
+    0,
+);
+
+const actionablePendingCount = computed(
+  () =>
+    todayPlansSummary.value?.actionable_pending ??
+    todayPlansSummary.value?.pending_count ??
+    0,
+);
 
 const greetingText = computed(() => {
   const hour = new Date().getHours();
@@ -115,12 +155,21 @@ const locationIndex = computed(() => {
   return idx >= 0 ? idx : 0;
 });
 
+async function loadTodayPlans(): Promise<void> {
+  try {
+    todayPlansSummary.value = await getTodayPlansApi();
+  } catch {
+    // ignore transient plan load errors on home
+  }
+}
+
 onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
+  uiStore.hydrate();
   ready.value = true;
   try {
-    await medicineStore.refreshHome();
+    await Promise.all([medicineStore.refreshHome(), loadTodayPlans()]);
     if (!medicineStore.hasActiveFilters) {
       noticeSourceMedicines.value = medicineStore.medicines;
     } else {
@@ -241,10 +290,78 @@ function goAiAssistant(tab: "chat" | "safety" | "leaflet" = "chat"): void {
 function goFamily(): void {
   uni.reLaunch({ url: "/pages/family/index" });
 }
+
+function goFamilySpace(): void {
+  uni.navigateTo({ url: "/pages/family-space/index" });
+}
+
+function goPlans(): void {
+  uni.navigateTo({ url: "/pages/plans/index" });
+}
+
+function handleToggleCareMode(): void {
+  uiStore.toggleCareMode();
+  uni.showToast({
+    title: uiStore.careMode ? "已切至长辈关怀大字版" : "已切回标准清晰版",
+    icon: "none",
+  });
+}
+
+async function submitHomePlanCheckin(
+  plan: MedicationPlanOut,
+  deductStock: boolean,
+): Promise<void> {
+  checkingPlanId.value = plan.id;
+  try {
+    const res = await checkinPlanApi(plan.id, { deduct_stock: deductStock });
+    uni.showToast({ title: res.message, icon: "none", duration: 2400 });
+    await Promise.all([loadTodayPlans(), medicineStore.refreshHome()]);
+  } catch {
+    // handled in request wrapper
+  } finally {
+    checkingPlanId.value = null;
+  }
+}
+
+function handleHomePlanCheckin(plan: MedicationPlanOut): void {
+  if (!plan.is_active || plan.checked_in_today || !plan.can_checkin) return;
+  if (plan.medicine_available_qty + 1e-9 < plan.dose_amount) {
+    uni.showModal({
+      title: "在库余量不足",
+      content: `「${plan.medicine_name}」当前未过期余量仅 ${formatQty(plan.medicine_available_qty)} ${plan.medicine_unit || ""}，是否仅记录今天已用药（不扣库存）？`,
+      confirmText: "仅记已用药",
+      success: (res) => {
+        if (res.confirm) {
+          submitHomePlanCheckin(plan, false);
+        }
+      },
+    });
+    return;
+  }
+  submitHomePlanCheckin(plan, true);
+}
+
+function carePlanBtnText(plan: MedicationPlanOut): string {
+  if (checkingPlanId.value === plan.id) return "记录中...";
+  return plan.ownership_type === "managed"
+    ? "已协助用药（自动扣库存）"
+    : "已完成用药（自动扣库存）";
+}
+
+function carePlanDoneText(plan: MedicationPlanOut): string {
+  if (plan.ownership_type === "managed" && plan.checked_in_by_name) {
+    return `今日已由 ${plan.checked_in_by_name} 协助打卡 ✓`;
+  }
+  return "今日已用药 ✓";
+}
 </script>
 
 <template>
-  <view v-if="ready" class="home-page">
+  <view
+    v-if="ready"
+    class="home-page"
+    :class="{ 'is-care-mode': uiStore.careMode }"
+  >
     <!-- Tier 1: 弧形医疗青绿渐变头 -->
     <view class="hero-header">
       <view class="header-top">
@@ -272,13 +389,179 @@ function goFamily(): void {
             </view>
           </view>
         </view>
-        <view class="header-manual-pill xs-pressable" @click="goAddMedicine">
-          <text class="manual-pill-text">+ 建档</text>
+        <view class="header-actions">
+          <view class="header-care-pill xs-pressable" @click="handleToggleCareMode">
+            <text class="manual-pill-text">
+              {{ uiStore.careMode ? "标准版" : "关怀版" }}
+            </text>
+          </view>
+          <view class="header-manual-pill xs-pressable" @click="goAddMedicine">
+            <text class="manual-pill-text">+ 建档</text>
+          </view>
         </view>
       </view>
     </view>
 
-    <view class="home-body">
+    <!-- 长辈关怀大字模式首页 -->
+    <view v-if="uiStore.careMode" class="care-home-body">
+      <view class="care-banner-card xs-fade-up">
+        <view class="care-banner-left">
+          <text class="care-banner-title">长辈关怀大字版</text>
+          <text class="care-banner-sub">字号已放大 · 精简操作更省心</text>
+        </view>
+        <button class="care-exit-btn xs-pressable" @click="handleToggleCareMode">
+          切回标准版
+        </button>
+      </view>
+
+      <!-- 三大核心入口大按钮 -->
+      <view class="care-action-grid xs-fade-up">
+        <view
+          class="care-big-btn care-big-primary xs-pressable"
+          @click="recognizeStore.openPhotoModal()"
+        >
+          <image src="/static/icons/act-camera.png" class="care-big-icon" mode="aspectFit" />
+          <text class="care-big-title-white">拍照认药盒</text>
+          <text class="care-big-sub-white">拍盒自动录入</text>
+        </view>
+
+        <view
+          class="care-big-btn xs-pressable"
+          @click="goAiAssistant('chat')"
+        >
+          <image src="/static/icons/act-guide.png" class="care-big-icon" mode="aspectFit" />
+          <text class="care-big-title">AI 问怎么用药</text>
+          <text class="care-big-sub">查家里有什么药</text>
+        </view>
+
+        <view
+          class="care-big-btn xs-pressable"
+          @click="goPlans"
+        >
+          <image src="/static/icons/act-bell.png" class="care-big-icon" mode="aspectFit" />
+          <text class="care-big-title">今日用药打卡</text>
+          <text class="care-big-sub">
+            {{
+              actionablePendingCount > 0
+                ? `还有 ${actionablePendingCount} 项待用药`
+                : "管理每日提醒"
+            }}
+          </text>
+        </view>
+      </view>
+
+      <!-- 今日用药大字提醒卡 -->
+      <view
+        v-if="careHomePlans.length > 0"
+        class="card care-plan-card xs-fade-up"
+      >
+        <view class="care-plan-head">
+          <text class="care-section-title">
+            今日用药提醒（已完成 {{ actionableCompletedCount }}/{{ actionableTotalCount }}）
+          </text>
+          <text class="care-more-link" @click="goPlans">全部 ›</text>
+        </view>
+
+        <view
+          v-for="plan in careHomePlans"
+          :key="plan.id"
+          class="care-plan-item"
+          :class="{ 'is-done': plan.checked_in_today }"
+        >
+          <view class="care-plan-top">
+            <text class="care-time-pill">{{ plan.time_slot }}</text>
+            <text v-if="plan.patient_name" class="care-patient-pill">
+              {{ plan.patient_name }}
+            </text>
+            <text v-if="plan.ownership_type === 'managed'" class="care-assist-tag">
+              代管可协助
+            </text>
+          </view>
+          <text class="care-plan-title">{{ plan.title }}</text>
+          <text class="care-plan-meta">
+            每次 {{ formatQty(plan.dose_amount) }} {{ plan.dose_unit }} · 放在：{{ plan.medicine_location }}（余 {{ formatQty(plan.medicine_available_qty) }} {{ plan.medicine_unit || plan.dose_unit }}）
+          </text>
+          <view v-if="plan.checked_in_today" class="care-done-pill">
+            <text>{{ carePlanDoneText(plan) }}</text>
+          </view>
+          <button
+            v-else
+            class="btn-primary care-checkin-btn xs-pressable"
+            :disabled="checkingPlanId === plan.id"
+            @click="handleHomePlanCheckin(plan)"
+          >
+            {{ carePlanBtnText(plan) }}
+          </button>
+        </view>
+      </view>
+
+      <!-- 简化的家庭药箱大字搜索与清单 -->
+      <view class="search-bar care-search-bar">
+        <image src="/static/icons/act-search.png" class="search-icon" mode="aspectFit" />
+        <input
+          v-model="medicineStore.keyword"
+          class="search-input"
+          type="text"
+          placeholder="输入药名或存放位置找药..."
+          confirm-type="search"
+          @input="handleKeywordInput"
+          @confirm="medicineStore.fetchMedicines()"
+        />
+        <text
+          v-if="medicineStore.keyword"
+          class="search-clear"
+          @click="clearKeyword"
+        >
+          清空
+        </text>
+        <button class="search-btn xs-pressable" @click="medicineStore.fetchMedicines()">
+          找药
+        </button>
+      </view>
+
+      <EmptyState
+        v-if="medicineStore.medicines.length === 0"
+        :title="medicineStore.hasActiveFilters ? '没找到这种药' : '药箱里还没有药'"
+        :description="medicineStore.hasActiveFilters ? '换个药名试试或点清空' : '点击上方「拍照认药盒」就能添进去'"
+        :action-text="medicineStore.hasActiveFilters ? '查看全部药' : '去拍照认药盒'"
+        @action="medicineStore.hasActiveFilters ? handleResetFilters() : recognizeStore.openPhotoModal()"
+      />
+
+      <view v-else class="med-list">
+        <view
+          v-for="med in medicineStore.medicines"
+          :key="med.id"
+          class="card med-card care-med-card xs-pressable"
+          :class="`accent-${med.status.toLowerCase()}`"
+          @click="goDetail(med)"
+        >
+          <view class="med-top">
+            <text class="care-med-name">{{ med.name }}</text>
+            <StatusBadge :status="med.status" />
+          </view>
+          <text class="care-med-meta">
+            放在：{{ med.location }} · 适用：{{ med.target_group }}
+          </text>
+          <view class="care-med-foot">
+            <text class="care-med-qty">
+              还有 {{ formatQty(med.available_qty) }} {{ med.unit || "" }}
+            </text>
+            <text class="care-med-exp">
+              {{
+                med.nearest_expire_date
+                  ? formatRemainingText(med.nearest_remaining_days)
+                  : "暂无库存"
+              }}
+            </text>
+          </view>
+        </view>
+      </view>
+
+      <MedicalDisclaimer variant="compact" />
+    </view>
+
+    <!-- 标准清晰模式首页 -->
+    <view v-else class="home-body">
       <!-- Tier 2: 智能健康轮播图 -->
       <view class="swiper-shell xs-fade-up">
         <swiper
@@ -336,7 +619,7 @@ function goFamily(): void {
           </swiper-item>
 
           <!-- Banner 4: 家庭共享守护 -->
-          <swiper-item @click="goFamily">
+          <swiper-item @click="goFamilySpace">
             <view class="banner-slide">
               <image src="/static/banners/banner-family.jpg" class="banner-bg" mode="aspectFill" />
               <view class="banner-content banner-dark">
@@ -461,6 +744,75 @@ function goFamily(): void {
         </view>
       </view>
 
+      <!-- Tier 4A-3: 今日用药打卡 -->
+      <view
+        class="today-plan-card xs-fade-up"
+        style="animation-delay: 122ms"
+      >
+        <view class="plan-card-head">
+          <view class="plan-head-left">
+            <text class="plan-card-title">今日用药打卡</text>
+            <text
+              v-if="actionableTotalCount > 0"
+              class="plan-progress-pill"
+            >
+              已完成 {{ actionableCompletedCount }}/{{ actionableTotalCount }}
+            </text>
+          </view>
+          <text class="plan-manage-link" @click="goPlans">管理计划 ›</text>
+        </view>
+
+        <view v-if="displayHomePlans.length > 0" class="home-plan-list">
+          <view
+            v-for="plan in displayHomePlans"
+            :key="plan.id"
+            class="home-plan-row"
+            @click="goPlans"
+          >
+            <view class="home-plan-info">
+              <view class="home-plan-top">
+                <text class="home-plan-slot">{{ plan.time_slot }}</text>
+                <text class="home-plan-name">{{ plan.title }}</text>
+                <text v-if="plan.patient_name" class="home-plan-patient">
+                  {{ plan.patient_name }}
+                </text>
+              </view>
+              <text class="home-plan-sub">
+                每次 {{ formatQty(plan.dose_amount) }} {{ plan.dose_unit }} · {{ plan.medicine_location }}
+              </text>
+            </view>
+
+            <text v-if="plan.checked_in_today" class="home-plan-done">
+              {{
+                plan.ownership_type === "managed" && plan.checked_in_by_name
+                  ? "已协助 ✓"
+                  : "已完成 ✓"
+              }}
+            </text>
+            <button
+              v-else
+              class="btn-primary home-plan-btn xs-pressable"
+              :disabled="checkingPlanId === plan.id"
+              @click.stop="handleHomePlanCheckin(plan)"
+            >
+              {{
+                checkingPlanId === plan.id
+                  ? "..."
+                  : plan.ownership_type === "managed"
+                    ? "协助打卡"
+                    : "用药打卡"
+              }}
+            </button>
+          </view>
+        </view>
+
+        <view v-else class="home-plan-empty xs-pressable" @click="goPlans">
+          <text class="home-plan-empty-text">
+            暂无本人或代管用药计划，点此管理每日用药提醒 ›
+          </text>
+        </view>
+      </view>
+
       <!-- Tier 4B: 紧凑四色状态条 -->
       <view class="stats-strip xs-fade-up" style="animation-delay: 130ms">
         <view
@@ -525,7 +877,7 @@ function goFamily(): void {
       </view>
 
       <view class="filter-section">
-        <scroll-view class="chip-scroll" scroll-x>
+        <scroll-view class="chip-scroll" scroll-x :show-scrollbar="false">
           <view class="chip-row">
             <text
               class="filter-chip"
@@ -582,6 +934,15 @@ function goFamily(): void {
           </text>
         </view>
       </view>
+
+      <OnboardingGuideCard
+        v-if="!medicineStore.hasActiveFilters && (medicineStore.medicines.length === 0 || !uiStore.onboardingDismissed)"
+        :is-empty-cabinet="medicineStore.medicines.length === 0"
+        @scan="recognizeStore.openPhotoModal()"
+        @guide="recognizeStore.openSafetyGuide()"
+        @family="goFamilySpace()"
+        @dismiss="uiStore.dismissOnboarding()"
+      />
 
       <view v-if="medicineStore.loading && medicineStore.medicines.length === 0" class="loading-box">
         <text class="loading-text">正在加载药箱库存...</text>
@@ -657,6 +1018,8 @@ function goFamily(): void {
           </view>
         </view>
       </view>
+
+      <MedicalDisclaimer variant="compact" />
     </view>
 
     <SafetyGuideModal />
@@ -736,17 +1099,24 @@ function goFamily(): void {
   font-size: 19px;
   font-weight: 700;
   color: #FFFFFF;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .greeting-row {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .greeting-text {
   font-size: 12px;
   color: rgba(255, 255, 255, 0.9);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .role-pill {
@@ -756,16 +1126,30 @@ function goFamily(): void {
   background-color: rgba(255, 255, 255, 0.2);
   padding: 1px 7px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.header-care-pill,
 .header-manual-pill {
   background-color: rgba(255, 255, 255, 0.18);
   border: 1px solid rgba(255, 255, 255, 0.35);
   border-radius: 999px;
-  padding: 6px 12px;
+  padding: 5px 10px;
   cursor: pointer;
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.header-care-pill {
+  background-color: rgba(255, 255, 255, 0.26);
 }
 
 .manual-pill-text {
@@ -1476,5 +1860,402 @@ function goFamily(): void {
   font-size: 11px;
   font-weight: 600;
   color: var(--status-expired);
+}
+
+.today-plan-card {
+  background-color: #FFFFFF;
+  border: 1px solid var(--border-line);
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+
+.plan-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.plan-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-card-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.plan-progress-pill {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  background-color: var(--color-primary-soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.plan-manage-link {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary);
+  cursor: pointer;
+}
+
+.home-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.home-plan-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background-color: #F7FAF9;
+  border: 1px solid #E2EBE7;
+  border-radius: 10px;
+  padding: 9px 10px;
+  cursor: pointer;
+}
+
+.home-plan-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.home-plan-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.home-plan-slot {
+  font-size: 11px;
+  font-weight: 800;
+  color: #FFFFFF;
+  background-color: var(--color-primary);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.home-plan-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.home-plan-patient {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  background-color: var(--color-primary-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.home-plan-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.home-plan-btn {
+  height: 30px;
+  line-height: 30px;
+  font-size: 12px;
+  padding: 0 12px;
+  flex-shrink: 0;
+}
+
+.home-plan-done {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--status-safe);
+  background-color: var(--status-safe-bg);
+  padding: 4px 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.home-plan-empty {
+  background-color: #F7FAF9;
+  border: 1px dashed #C6DDD7;
+  border-radius: 10px;
+  padding: 10px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.home-plan-empty-text {
+  font-size: 12px;
+  color: var(--color-primary-dark);
+  font-weight: 600;
+}
+
+/* 长辈关怀大字模式首页样式 */
+.care-home-body {
+  padding: 0 14px;
+}
+
+.care-banner-card {
+  margin-top: -24px;
+  margin-bottom: 12px;
+  background-color: #FFFFFF;
+  border: 1.5px solid #B7DCD4;
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  box-shadow: 0 6px 18px rgba(13, 122, 111, 0.08);
+}
+
+.care-banner-left {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.care-banner-title {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--color-primary-dark);
+}
+
+.care-banner-sub {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.care-exit-btn {
+  background-color: #EEF6F4;
+  color: var(--color-primary-dark);
+  border: 1px solid #C2DED9;
+  border-radius: 10px;
+  height: 38px;
+  line-height: 36px;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 0 12px;
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.care-action-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.care-big-btn {
+  background-color: #FFFFFF;
+  border: 1.5px solid #C6DDD7;
+  border-radius: 16px;
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.care-big-primary {
+  grid-column: 1 / -1;
+  background: linear-gradient(135deg, #0D7A6F 0%, #149688 100%);
+  border-color: #0D7A6F;
+  padding: 18px 14px;
+}
+
+.care-big-icon {
+  width: 34px;
+  height: 34px;
+  display: block;
+}
+
+.care-big-title-white {
+  font-size: 20px;
+  font-weight: 800;
+  color: #FFFFFF;
+}
+
+.care-big-sub-white {
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.care-big-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--color-primary-dark);
+}
+
+.care-big-sub {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.care-plan-card {
+  margin-bottom: 12px;
+  border: 1.5px solid #B7DCD4;
+}
+
+.care-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.care-section-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--color-primary-dark);
+}
+
+.care-more-link {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.care-plan-item {
+  background-color: #F7FAF9;
+  border: 1px solid #DCE8E4;
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 8px;
+}
+
+.care-plan-item:last-child {
+  margin-bottom: 0;
+}
+
+.care-plan-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.care-time-pill {
+  font-size: 14px;
+  font-weight: 800;
+  color: #FFFFFF;
+  background-color: var(--color-primary);
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+
+.care-patient-pill {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  background-color: var(--color-primary-soft);
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+
+.care-assist-tag {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--status-warning);
+  background-color: var(--status-warning-bg);
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.care-plan-title {
+  display: block;
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--text-main);
+  margin-bottom: 3px;
+}
+
+.care-plan-meta {
+  display: block;
+  font-size: 14px;
+  color: var(--text-secondary);
+  margin-bottom: 10px;
+}
+
+.care-checkin-btn {
+  width: 100%;
+  height: 48px;
+  line-height: 48px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.care-done-pill {
+  text-align: center;
+  background-color: var(--status-safe-bg);
+  color: var(--status-safe);
+  border: 1px solid #B7DCD4;
+  border-radius: 10px;
+  height: 44px;
+  line-height: 44px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.care-search-bar {
+  margin-bottom: 12px;
+}
+
+.care-med-card {
+  padding: 16px 14px;
+}
+
+.care-med-name {
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--text-main);
+  flex: 1;
+  min-width: 0;
+}
+
+.care-med-meta {
+  display: block;
+  font-size: 15px;
+  color: var(--text-secondary);
+  margin: 6px 0 8px;
+}
+
+.care-med-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.care-med-qty {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--color-primary-dark);
+}
+
+.care-med-exp {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 </style>

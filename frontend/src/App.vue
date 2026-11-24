@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { onLaunch } from "@dcloudio/uni-app";
+import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 
 onLaunch(() => {
   const userStore = useUserStore();
   userStore.hydrate();
+  const uiStore = useUiStore();
+  uiStore.hydrate();
 });
 </script>
 
@@ -93,6 +96,32 @@ uni-app {
   background-color: #F6F8F7;
   box-shadow: 0 0 24px rgba(17, 24, 22, 0.08);
   position: relative;
+}
+
+html,
+body,
+uni-scroll-view,
+uni-scroll-view .uni-scroll-view,
+.chip-scroll,
+.tab-scroll,
+.guide-scroll,
+.modal-card {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+uni-scroll-view::-webkit-scrollbar,
+uni-scroll-view .uni-scroll-view::-webkit-scrollbar,
+.chip-scroll::-webkit-scrollbar,
+.tab-scroll::-webkit-scrollbar,
+.guide-scroll::-webkit-scrollbar,
+.modal-card::-webkit-scrollbar {
+  display: none;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent;
 }
 /* #endif */
 

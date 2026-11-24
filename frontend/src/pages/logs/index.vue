@@ -22,7 +22,7 @@ const pageSize = 20;
 const filterTabs = [
   { key: "", label: "全部" },
   { key: "IN", label: "入库" },
-  { key: "OUT_FEFO", label: "FEFO 取用" },
+  { key: "OUT_FEFO", label: "用药取用" },
   { key: "OPEN", label: "标记开封" },
   { key: "DISCARD", label: "清理台账" },
 ];
@@ -81,7 +81,7 @@ function formatDeltaText(log: UsageLogOut): string {
         <text class="header-total">共 {{ total }} 条记录</text>
       </view>
 
-      <scroll-view class="tab-scroll" scroll-x>
+      <scroll-view class="tab-scroll" scroll-x :show-scrollbar="false">
         <view class="tab-row">
           <text
             v-for="tab in filterTabs"

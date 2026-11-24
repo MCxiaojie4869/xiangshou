@@ -17,6 +17,7 @@ import type {
 import BatchCard from "@/components/BatchCard.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
+import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import {
   OPEN_SHELF_PRESETS,
@@ -27,6 +28,7 @@ import {
 import { getCategoryIcon } from "@/utils/safetyGuides";
 
 const userStore = useUserStore();
+const uiStore = useUiStore();
 
 const medId = ref(0);
 const ready = ref(false);
@@ -116,6 +118,7 @@ onLoad((options) => {
 onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
+  uiStore.hydrate();
   ready.value = true;
   if (medId.value > 0) {
     await loadDetail();
@@ -291,7 +294,11 @@ function confirmDeleteMedicine(): void {
 </script>
 
 <template>
-  <view v-if="ready" class="detail-page">
+  <view
+    v-if="ready"
+    class="detail-page"
+    :class="{ 'is-care-mode': uiStore.careMode }"
+  >
     <view v-if="loading && !detail" class="loading-box">
       <text class="loading-text">正在加载药品详情...</text>
     </view>
@@ -339,7 +346,7 @@ function confirmDeleteMedicine(): void {
             </text>
           </view>
           <view class="stock-cell">
-            <text class="cell-label">低库存阈值</text>
+            <text class="cell-label">补货提醒线</text>
             <text class="cell-value">
               {{ detail.min_stock }} {{ detail.unit || "" }}
             </text>
@@ -352,7 +359,7 @@ function confirmDeleteMedicine(): void {
             :disabled="detail.available_qty <= 0"
             @click="openTakeModal"
           >
-            快速取用 (FEFO)
+            用药登记
           </button>
           <button class="btn-outline batch-btn xs-pressable" @click="goAddBatch">
             + 补录批次
@@ -410,7 +417,7 @@ function confirmDeleteMedicine(): void {
       <!-- 批次列表 -->
       <view class="section-header">
         <text class="section-title">批号库存列表</text>
-        <text class="section-sub">按有效截止日升序 · FEFO 优先消耗</text>
+        <text class="section-sub">按快过期顺序排列 · 自动优先消耗最前批次</text>
       </view>
 
       <view v-if="detail.batches.length === 0" class="card empty-batches">
@@ -433,7 +440,7 @@ function confirmDeleteMedicine(): void {
     <!-- FEFO 取用弹窗 -->
     <view v-if="showTakeModal && detail" class="modal-mask xs-mask-in" @click.self="showTakeModal = false">
       <view class="modal-card xs-pop-in">
-        <text class="modal-title">快速取用（FEFO 先到期先出）</text>
+        <text class="modal-title">用药登记（自动优先拿快过期的一盒）</text>
         <text class="modal-desc">
           {{ detail.name }} · 当前未过期可用余量：{{ formatQty(detail.available_qty) }} {{ detail.unit || "" }}
         </text>
@@ -1193,5 +1200,30 @@ function confirmDeleteMedicine(): void {
 .deduction-sub {
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.is-care-mode .med-title,
+.is-care-mode .cell-value {
+  font-size: 22px;
+}
+
+.is-care-mode .cell-label,
+.is-care-mode .leaflet-label,
+.is-care-mode .section-sub {
+  font-size: 14px;
+}
+
+.is-care-mode .leaflet-val,
+.is-care-mode .text-action,
+.is-care-mode .ai-quick-text,
+.is-care-mode .modal-desc {
+  font-size: 15px;
+}
+
+.is-care-mode .take-btn,
+.is-care-mode .batch-btn {
+  height: 48px;
+  line-height: 46px;
+  font-size: 16px;
 }
 </style>

@@ -19,11 +19,13 @@ import type {
   MedicineListItem,
 } from "@/api/types";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
+import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import { formatQty } from "@/utils/format";
 import { compressImageToBase64 } from "@/utils/image";
 
 const userStore = useUserStore();
+const uiStore = useUiStore();
 
 type AiTab = "chat" | "safety" | "leaflet";
 
@@ -104,6 +106,7 @@ onLoad((options) => {
 onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
+  uiStore.hydrate();
   ready.value = true;
   try {
     const [hpList, medList] = await Promise.all([
@@ -316,7 +319,11 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
 </script>
 
 <template>
-  <view v-if="ready" class="page-shell ai-page">
+  <view
+    v-if="ready"
+    class="page-shell ai-page"
+    :class="{ 'is-care-mode': uiStore.careMode }"
+  >
     <view class="top-bar" @click="goBack">
       <text class="back-link">‹ 返回首页</text>
       <text class="top-tag">千问视觉 + DeepSeek 协同</text>
@@ -358,7 +365,7 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
       class="card patient-card xs-fade-up"
     >
       <text class="sub-label">当前关注用药人（自动联动过敏史与人群禁忌）</text>
-      <scroll-view class="chip-scroll" scroll-x>
+      <scroll-view class="chip-scroll" scroll-x :show-scrollbar="false">
         <view class="chip-row">
           <text
             class="select-chip"
@@ -564,7 +571,7 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
         </text>
 
         <text class="sub-label">关联保存到家里药箱（选填）：</text>
-        <scroll-view class="chip-scroll" scroll-x style="margin-bottom: 10px">
+        <scroll-view class="chip-scroll" scroll-x :show-scrollbar="false" style="margin-bottom: 10px">
           <view class="chip-row">
             <text
               class="select-chip"
@@ -781,7 +788,10 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
 .ai-tab {
   flex: 1;
   height: 36px;
-  line-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.2;
   text-align: center;
   border-radius: 8px;
   font-size: 13px;
@@ -815,6 +825,7 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
 .chip-scroll {
   width: 100%;
   white-space: nowrap;
+  padding-bottom: 2px;
 }
 
 .chip-row {
@@ -1298,5 +1309,40 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   color: var(--text-secondary);
   line-height: 1.5;
   margin-bottom: 2px;
+}
+
+.is-care-mode .ai-tab {
+  font-size: 16px;
+  height: 44px;
+  padding: 0 4px;
+}
+
+.is-care-mode .sub-label,
+.is-care-mode .select-chip,
+.is-care-mode .preset-q-chip {
+  font-size: 15px;
+}
+
+.is-care-mode .bubble-text,
+.is-care-mode .res-summary,
+.is-care-mode .finding-detail,
+.is-care-mode .leaflet-val,
+.is-care-mode .report-line {
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.is-care-mode .section-title,
+.is-care-mode .finding-title,
+.is-care-mode .ref-name,
+.is-care-mode .modal-title {
+  font-size: 18px;
+}
+
+.is-care-mode .ask-btn,
+.is-care-mode .full-btn {
+  height: 46px;
+  line-height: 46px;
+  font-size: 16px;
 }
 </style>

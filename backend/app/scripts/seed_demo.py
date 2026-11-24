@@ -9,6 +9,7 @@ from app.models.auth_security import LoginLog
 from app.models.batch import Batch
 from app.models.family import Family
 from app.models.health_profile import HealthProfile
+from app.models.medication_plan import MedicationCheckin, MedicationPlan
 from app.models.medicine import Medicine
 from app.models.usage_log import UsageLog
 from app.models.user import User
@@ -424,6 +425,7 @@ def seed_demo_data(reset: bool = False) -> None:
         ]
 
         created_batches_by_med: dict[str, list[Batch]] = {}
+        created_meds_by_name: dict[str, Medicine] = {}
         status_counts = {
             STATUS_SAFE: 0,
             STATUS_WARNING: 0,
@@ -446,6 +448,7 @@ def seed_demo_data(reset: bool = False) -> None:
             )
             db.add(med)
             db.flush()
+            created_meds_by_name[spec["name"]] = med
 
             med_batches: list[Batch] = []
             available_qty = 0.0
@@ -548,6 +551,63 @@ def seed_demo_data(reset: bool = False) -> None:
                     created_at=now - timedelta(days=1),
                 ),
             ]
+        )
+
+        # Seed 2 demo daily medication plans and 1 historical check-in for elder streak.
+        elder_plan = MedicationPlan(
+            family_id=family.id,
+            med_id=created_meds_by_name["苯磺酸氨氯地平片"].id,
+            patient_profile_id=elder_profile.id,
+            patient_name=elder_profile.name,
+            title="每日早餐后降压药",
+            dose_amount=1.0,
+            dose_unit="片",
+            time_slot="08:00",
+            frequency="每日一次",
+            note="早餐后温水送服，按医嘱监测血压",
+            is_active=True,
+            created_by=admin_user.id,
+        )
+        child_plan = MedicationPlan(
+            family_id=family.id,
+            med_id=created_meds_by_name["双歧杆菌三联活菌散"].id,
+            patient_profile_id=child_profile.id,
+            patient_name=child_profile.name,
+            title="午饭后益生菌调理",
+            dose_amount=1.0,
+            dose_unit="袋",
+            time_slot="12:30",
+            frequency="每日一次",
+            note="温水冲服，避免与热水同服",
+            is_active=True,
+            created_by=admin_user.id,
+        )
+        member_plan = MedicationPlan(
+            family_id=family.id,
+            med_id=created_meds_by_name["氯雷他定片"].id,
+            patient_profile_id=member_profile.id,
+            patient_name=member_profile.name,
+            title="换季抗过敏每日一粒",
+            dose_amount=1.0,
+            dose_unit="片",
+            time_slot="21:00",
+            frequency="每日一次",
+            note="睡前温水送服",
+            is_active=True,
+            created_by=member_user.id,
+        )
+        db.add_all([elder_plan, child_plan, member_plan])
+        db.flush()
+        db.add(
+            MedicationCheckin(
+                plan_id=elder_plan.id,
+                family_id=family.id,
+                user_id=admin_user.id,
+                checkin_date=today - timedelta(days=1),
+                deducted_amount=1.0,
+                note="昨日早餐后按时打卡服药",
+                created_at=now - timedelta(days=1),
+            )
         )
 
         db.commit()

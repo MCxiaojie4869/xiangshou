@@ -16,7 +16,7 @@ export const ACTION_META: Record<
   { label: string; badgeClass: string }
 > = {
   IN: { label: "入库", badgeClass: "action-in" },
-  OUT_FEFO: { label: "FEFO 取用", badgeClass: "action-out" },
+  OUT_FEFO: { label: "用药取用", badgeClass: "action-out" },
   OPEN: { label: "标记开封", badgeClass: "action-open" },
   DISCARD: { label: "过期/废弃清理", badgeClass: "action-discard" },
 };
@@ -36,6 +36,7 @@ export const PRESET_CATEGORIES = [
 export const PRESET_LOCATIONS = [
   "客厅药箱",
   "冰箱冷藏层",
+  "床头柜",
   "儿童药箱",
   "老人卧室药盒",
   "随身急救包",

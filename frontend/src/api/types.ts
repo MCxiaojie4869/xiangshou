@@ -535,3 +535,78 @@ export interface AiCabinetReportResponse {
   disclaimer: string;
   generated_at: string;
 }
+
+export interface MedicationPlanOut {
+  id: number;
+  family_id: number;
+  med_id: number;
+  medicine_name: string;
+  medicine_location: string;
+  medicine_available_qty: number;
+  medicine_unit: string | null;
+  patient_profile_id: number | null;
+  patient_name: string | null;
+  title: string;
+  dose_amount: number;
+  dose_unit: string;
+  time_slot: string;
+  frequency: string;
+  note: string | null;
+  is_active: boolean;
+  ownership_type: "self" | "managed" | "other_member" | "unassigned";
+  can_checkin: boolean;
+  can_manage: boolean;
+  checkin_hint: string | null;
+  checked_in_today: boolean;
+  checked_in_at: string | null;
+  checked_in_by_name: string | null;
+  streak_days: number;
+  created_at: string;
+}
+
+export interface TodayPlansSummaryOut {
+  today: string;
+  total_active: number;
+  completed_count: number;
+  pending_count: number;
+  actionable_total: number;
+  actionable_completed: number;
+  actionable_pending: number;
+  plans: MedicationPlanOut[];
+}
+
+export interface MedicationPlanCreatePayload {
+  med_id: number;
+  patient_profile_id?: number | null;
+  title?: string | null;
+  dose_amount: number;
+  dose_unit?: string | null;
+  time_slot?: string;
+  frequency?: string;
+  note?: string | null;
+}
+
+export interface MedicationPlanUpdatePayload {
+  title?: string;
+  patient_profile_id?: number | null;
+  dose_amount?: number;
+  dose_unit?: string;
+  time_slot?: string;
+  frequency?: string;
+  note?: string | null;
+  is_active?: boolean;
+}
+
+export interface MedicationPlanCheckinPayload {
+  deduct_stock?: boolean;
+  note?: string | null;
+}
+
+export interface MedicationPlanCheckinResponse {
+  plan: MedicationPlanOut;
+  checkin_date: string;
+  deducted_amount: number;
+  remaining_available_qty: number | null;
+  deductions: TakeMedicineResponse["deductions"];
+  message: string;
+}

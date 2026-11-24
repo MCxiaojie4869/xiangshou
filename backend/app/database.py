@@ -40,13 +40,43 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
+def _ensure_missing_columns(table_name: str, definitions: dict[str, str]) -> None:
+    inspector = inspect(engine)
+    existing = {col["name"] for col in inspector.get_columns(table_name)}
+    missing = {col: ddl for col, ddl in definitions.items() if col not in existing}
+    if not missing:
+        return
+    with engine.begin() as conn:
+        for col, ddl in missing.items():
+            conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col} {ddl}"))
+
+
 def init_db() -> None:
     """Import ORM models and create missing database tables."""
     import app.models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
-    inspector = inspect(engine)
-    user_columns = {col["name"] for col in inspector.get_columns("users")}
-    if "avatar_url" not in user_columns:
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE users ADD COLUMN avatar_url TEXT"))
+    _ensure_missing_columns(
+        "users",
+        {
+            "avatar_url": "TEXT",
+            "phone": "VARCHAR(20)",
+            "email": "VARCHAR(120)",
+            "gender": "VARCHAR(16)",
+            "birth_date": "DATE",
+            "relation_label": "VARCHAR(30)",
+            "bio": "VARCHAR(200)",
+            "token_version": "INTEGER NOT NULL DEFAULT 1",
+            "failed_login_count": "INTEGER NOT NULL DEFAULT 0",
+            "locked_until": "DATETIME",
+            "last_login_at": "DATETIME",
+            "is_active": "BOOLEAN NOT NULL DEFAULT 1",
+        },
+    )
+    _ensure_missing_columns(
+        "usage_logs",
+        {
+            "patient_profile_id": "INTEGER",
+            "patient_name": "VARCHAR(50)",
+        },
+    )

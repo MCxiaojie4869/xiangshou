@@ -13,14 +13,25 @@ export interface UserOut {
   username: string;
   nickname: string;
   avatar_url: string | null;
+  phone_masked: string | null;
+  email_masked: string | null;
+  phone_bound: boolean;
+  email_bound: boolean;
+  gender: string | null;
+  birth_date: string | null;
+  relation_label: string | null;
+  bio: string | null;
   family_id: number;
   role: "admin" | "member" | string;
+  last_login_at: string | null;
   created_at: string;
   family: FamilyBrief;
 }
 
 export interface TokenResponse {
   access_token: string;
+  refresh_token: string;
+  expires_in: number;
   token_type: string;
   user: UserOut;
 }
@@ -29,6 +40,9 @@ export interface RegisterPayload {
   username: string;
   password: string;
   nickname?: string;
+  phone?: string;
+  email?: string;
+  relation_label?: string;
 }
 
 export interface LoginPayload {
@@ -36,9 +50,94 @@ export interface LoginPayload {
   password: string;
 }
 
+export interface SendCodePayload {
+  target: string;
+  purpose: "login" | "reset_password" | "bind_contact";
+}
+
+export interface SendCodeResponse {
+  message: string;
+  target_masked: string;
+  expires_in: number;
+  dev_code: string | null;
+}
+
+export interface LoginCodePayload {
+  target: string;
+  code: string;
+}
+
+export interface ResetPasswordPayload {
+  target: string;
+  code: string;
+  new_password: string;
+}
+
+export interface BindContactPayload {
+  contact_type: "phone" | "email";
+  target: string;
+  code: string;
+}
+
+export interface LoginLogOut {
+  id: number;
+  login_method: string;
+  client_type: string;
+  ip_address: string | null;
+  success: boolean;
+  detail: string | null;
+  created_at: string;
+}
+
 export interface UpdateProfilePayload {
   nickname?: string;
   avatar_url?: string | null;
+  gender?: string | null;
+  birth_date?: string | null;
+  relation_label?: string | null;
+  bio?: string | null;
+}
+
+export interface HealthProfileOut {
+  id: number;
+  family_id: number;
+  user_id: number | null;
+  name: string;
+  relation: string;
+  gender: string | null;
+  birth_date: string | null;
+  age_group: TargetGroup | string;
+  allergies: string[];
+  chronic_conditions: string[];
+  special_status: string | null;
+  notes: string | null;
+  is_managed: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface HealthProfileCreatePayload {
+  name: string;
+  relation: string;
+  gender?: string | null;
+  birth_date?: string | null;
+  age_group: TargetGroup;
+  allergies: string[];
+  chronic_conditions: string[];
+  special_status?: string | null;
+  notes?: string | null;
+}
+
+export interface HealthProfileUpdatePayload {
+  name?: string;
+  relation?: string;
+  gender?: string | null;
+  birth_date?: string | null;
+  age_group?: TargetGroup;
+  allergies?: string[];
+  chronic_conditions?: string[];
+  special_status?: string | null;
+  notes?: string | null;
 }
 
 export interface ChangePasswordPayload {
@@ -210,6 +309,7 @@ export interface DashboardStatsOut {
 export interface TakeMedicinePayload {
   amount: number;
   note?: string | null;
+  patient_profile_id?: number | null;
 }
 
 export interface TakeDeductionItem {
@@ -228,6 +328,7 @@ export interface TakeMedicineResponse {
   requested_amount: number;
   total_deducted: number;
   remaining_available_qty: number;
+  patient_name?: string | null;
   deductions: TakeDeductionItem[];
 }
 
@@ -240,6 +341,7 @@ export interface UsageLogOut {
   unit: string | null;
   user_id: number;
   user_nickname: string;
+  patient_name?: string | null;
   action_type: ActionType;
   delta: number;
   note: string | null;

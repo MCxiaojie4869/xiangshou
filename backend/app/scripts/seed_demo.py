@@ -1,11 +1,14 @@
 import argparse
 from datetime import date, datetime, timedelta
+import json
 
 from sqlalchemy import select
 
 from app.database import Base, SessionLocal, engine, init_db
+from app.models.auth_security import LoginLog
 from app.models.batch import Batch
 from app.models.family import Family
+from app.models.health_profile import HealthProfile
 from app.models.medicine import Medicine
 from app.models.usage_log import UsageLog
 from app.models.user import User
@@ -51,17 +54,107 @@ def seed_demo_data(reset: bool = False) -> None:
             username="admin",
             password_hash=hash_password("123456"),
             nickname="张医生（管理员）",
+            phone="13800138000",
+            email="admin@xiangshou.demo",
+            gender="男",
+            relation_label="家庭管家",
+            bio="负责整理全家常备药箱与定期效期巡检",
             family_id=family.id,
             role="admin",
+            last_login_at=now - timedelta(hours=2),
         )
         member_user = User(
             username="member",
             password_hash=hash_password("123456"),
             nickname="小李（家人）",
+            phone="13900139000",
+            gender="女",
+            relation_label="妈妈",
+            bio="关注家庭儿童常备退烧与外伤护理药品",
             family_id=family.id,
             role="member",
+            last_login_at=now - timedelta(days=1),
         )
         db.add_all([admin_user, member_user])
+        db.flush()
+
+        admin_profile = HealthProfile(
+            family_id=family.id,
+            user_id=admin_user.id,
+            name=admin_user.nickname,
+            relation="家庭管家",
+            gender="男",
+            age_group="成人通用",
+            allergies=json.dumps(["头孢类"], ensure_ascii=False),
+            chronic_conditions=json.dumps([], ensure_ascii=False),
+            special_status=None,
+            notes="青霉素皮试阴性，头孢类慎用",
+            is_managed=False,
+        )
+        member_profile = HealthProfile(
+            family_id=family.id,
+            user_id=member_user.id,
+            name=member_user.nickname,
+            relation="妈妈",
+            gender="女",
+            age_group="成人通用",
+            allergies=json.dumps([], ensure_ascii=False),
+            chronic_conditions=json.dumps(["过敏性鼻炎"], ensure_ascii=False),
+            special_status=None,
+            notes="换季易鼻炎发作",
+            is_managed=False,
+        )
+        elder_profile = HealthProfile(
+            family_id=family.id,
+            user_id=None,
+            name="张爷爷",
+            relation="爷爷（代管）",
+            gender="男",
+            birth_date=date(1952, 6, 15),
+            age_group="老人慢病",
+            allergies=json.dumps(["磺胺类"], ensure_ascii=False),
+            chronic_conditions=json.dumps(["高血压", "冠心病"], ensure_ascii=False),
+            special_status="慢病长期规律服药",
+            notes="重点关注降压与心脏急救药品库存及效期",
+            is_managed=True,
+        )
+        child_profile = HealthProfile(
+            family_id=family.id,
+            user_id=None,
+            name="乐乐（宝宝）",
+            relation="孩子（代管）",
+            gender="男",
+            birth_date=date(2020, 9, 8),
+            age_group="儿童专用",
+            allergies=json.dumps(["青霉素类", "酒精过敏"], ensure_ascii=False),
+            chronic_conditions=json.dumps([], ensure_ascii=False),
+            special_status="儿童须按体重/年龄给药",
+            notes="退烧首选儿童专用美林/对乙酰氨基酚滴剂，严禁使用含酒精敷料",
+            is_managed=True,
+        )
+        db.add_all([admin_profile, member_profile, elder_profile, child_profile])
+        db.add_all(
+            [
+                LoginLog(
+                    user_id=admin_user.id,
+                    login_method="password",
+                    client_type="H5",
+                    ip_address="127.0.0.1",
+                    success=True,
+                    detail="密码登录成功",
+                    created_at=now - timedelta(hours=2),
+                ),
+                LoginLog(
+                    user_id=member_user.id,
+                    login_method="password",
+                    client_type="mp-weixin",
+                    ip_address="127.0.0.1",
+                    success=True,
+                    detail="密码登录成功",
+                    created_at=now - timedelta(days=1),
+                ),
+            ]
+        )
         db.flush()
 
         # 18 typical household medicines covering all categories, target groups,
@@ -427,6 +520,8 @@ def seed_demo_data(reset: bool = False) -> None:
                     family_id=family.id,
                     batch_id=created_batches_by_med["布洛芬缓释胶囊"][1].id,
                     user_id=member_user.id,
+                    patient_profile_id=member_profile.id,
+                    patient_name=member_profile.name,
                     action_type="OUT_FEFO",
                     delta=-2.0,
                     note="夜间发热应急取用",
@@ -436,6 +531,8 @@ def seed_demo_data(reset: bool = False) -> None:
                     family_id=family.id,
                     batch_id=created_batches_by_med["蒙脱石散"][0].id,
                     user_id=admin_user.id,
+                    patient_profile_id=child_profile.id,
+                    patient_name=child_profile.name,
                     action_type="OUT_FEFO",
                     delta=-2.0,
                     note="肠胃不适 FEFO 优先消耗近效期批次",

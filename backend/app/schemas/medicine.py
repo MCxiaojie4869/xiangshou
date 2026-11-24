@@ -168,6 +168,7 @@ class TakeMedicineRequest(BaseModel):
 
     amount: float = Field(gt=0)
     note: str | None = Field(default=None, max_length=255)
+    patient_profile_id: int | None = Field(default=None, gt=0)
 
     @field_validator("note", mode="before")
     @classmethod
@@ -195,4 +196,5 @@ class TakeMedicineResponse(BaseModel):
     requested_amount: float
     total_deducted: float
     remaining_available_qty: float
+    patient_name: str | None = None
     deductions: list[TakeDeductionItem]

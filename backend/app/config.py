@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///./xiangshou.db"
     JWT_SECRET_KEY: str = "xiangshou-dev-secret-key-change-in-production-32bytes"
     JWT_EXPIRE_HOURS: int = 168
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 120
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    LOGIN_MAX_FAILED_ATTEMPTS: int = 5
+    LOGIN_LOCK_MINUTES: int = 5
+    EXPOSE_DEV_VERIFICATION_CODE: bool = True
     CORS_ORIGINS: str = "*"
 
     # Phase 3: AI box recognition, external barcode cache & APScheduler

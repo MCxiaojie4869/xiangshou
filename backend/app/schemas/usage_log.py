@@ -14,6 +14,7 @@ class UsageLogOut(BaseModel):
     unit: str | None
     user_id: int
     user_nickname: str
+    patient_name: str | None = None
     action_type: str
     delta: float
     note: str | None

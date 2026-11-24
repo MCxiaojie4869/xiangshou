@@ -1,9 +1,16 @@
 import { defineStore } from "pinia";
 import {
+  bindContactApi,
   changePasswordApi,
+  deactivateAccountApi,
+  getLoginLogsApi,
   getMeApi,
   loginApi,
+  loginCodeApi,
+  logoutApi,
   registerApi,
+  resetPasswordApi,
+  sendCodeApi,
   updateProfileApi,
 } from "@/api/auth";
 import {
@@ -17,13 +24,20 @@ import {
 } from "@/api/family";
 import {
   clearAuthStorage,
+  REFRESH_TOKEN_STORAGE_KEY,
   TOKEN_STORAGE_KEY,
   USER_STORAGE_KEY,
 } from "@/api/request";
 import type {
+  BindContactPayload,
   FamilyDetailOut,
+  LoginCodePayload,
+  LoginLogOut,
   LoginPayload,
   RegisterPayload,
+  ResetPasswordPayload,
+  SendCodePayload,
+  SendCodeResponse,
   TokenResponse,
   UpdateProfilePayload,
   UserOut,
@@ -32,6 +46,7 @@ import type {
 export const useUserStore = defineStore("user", {
   state: () => ({
     token: "" as string,
+    refreshToken: "" as string,
     user: null as UserOut | null,
     family: null as FamilyDetailOut | null,
   }),
@@ -45,19 +60,28 @@ export const useUserStore = defineStore("user", {
     hydrate(): void {
       try {
         const savedToken = uni.getStorageSync(TOKEN_STORAGE_KEY) as string | undefined;
+        const savedRefresh = uni.getStorageSync(REFRESH_TOKEN_STORAGE_KEY) as
+          | string
+          | undefined;
         const savedUser = uni.getStorageSync(USER_STORAGE_KEY) as string | undefined;
         this.token = savedToken || "";
+        this.refreshToken = savedRefresh || "";
         this.user = savedUser ? (JSON.parse(savedUser) as UserOut) : null;
       } catch {
         this.token = "";
+        this.refreshToken = "";
         this.user = null;
       }
     },
 
     setSession(res: TokenResponse): void {
       this.token = res.access_token;
+      this.refreshToken = res.refresh_token || "";
       this.user = res.user;
       uni.setStorageSync(TOKEN_STORAGE_KEY, res.access_token);
+      if (res.refresh_token) {
+        uni.setStorageSync(REFRESH_TOKEN_STORAGE_KEY, res.refresh_token);
+      }
       uni.setStorageSync(USER_STORAGE_KEY, JSON.stringify(res.user));
     },
 
@@ -65,6 +89,20 @@ export const useUserStore = defineStore("user", {
       const res = await loginApi(payload);
       this.setSession(res);
       return res;
+    },
+
+    async loginWithCode(payload: LoginCodePayload): Promise<TokenResponse> {
+      const res = await loginCodeApi(payload);
+      this.setSession(res);
+      return res;
+    },
+
+    async sendVerificationCode(payload: SendCodePayload): Promise<SendCodeResponse> {
+      return await sendCodeApi(payload);
+    },
+
+    async resetPassword(payload: ResetPasswordPayload): Promise<void> {
+      await resetPasswordApi(payload);
     },
 
     async register(payload: RegisterPayload): Promise<TokenResponse> {
@@ -90,11 +128,39 @@ export const useUserStore = defineStore("user", {
       return updated;
     },
 
+    async bindContact(payload: BindContactPayload): Promise<UserOut> {
+      const updated = await bindContactApi(payload);
+      this.user = updated;
+      uni.setStorageSync(USER_STORAGE_KEY, JSON.stringify(updated));
+      return updated;
+    },
+
+    async fetchLoginLogs(): Promise<LoginLogOut[]> {
+      return await getLoginLogsApi();
+    },
+
     async changePassword(oldPassword: string, newPassword: string): Promise<void> {
-      await changePasswordApi({
+      const res = await changePasswordApi({
         old_password: oldPassword,
         new_password: newPassword,
       });
+      if (res.access_token) {
+        this.token = res.access_token;
+        uni.setStorageSync(TOKEN_STORAGE_KEY, res.access_token);
+      }
+      if (res.refresh_token) {
+        this.refreshToken = res.refresh_token;
+        uni.setStorageSync(REFRESH_TOKEN_STORAGE_KEY, res.refresh_token);
+      }
+    },
+
+    async deactivateAccount(password: string): Promise<void> {
+      await deactivateAccountApi(password);
+      this.token = "";
+      this.refreshToken = "";
+      this.user = null;
+      this.family = null;
+      clearAuthStorage();
     },
 
     async fetchFamily(): Promise<FamilyDetailOut> {
@@ -146,11 +212,20 @@ export const useUserStore = defineStore("user", {
       return family;
     },
 
-    logout(): void {
-      this.token = "";
-      this.user = null;
-      this.family = null;
-      clearAuthStorage();
+    async logout(): Promise<void> {
+      try {
+        if (this.token) {
+          await logoutApi(this.refreshToken || undefined);
+        }
+      } catch {
+        // always clear local session even if network is offline
+      } finally {
+        this.token = "";
+        this.refreshToken = "";
+        this.user = null;
+        this.family = null;
+        clearAuthStorage();
+      }
     },
 
     async ensureAuth(): Promise<boolean> {

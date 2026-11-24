@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.models.batch import Batch
+from app.models.health_profile import HealthProfile
 from app.models.medicine import Medicine
 from app.models.usage_log import UsageLog
 from app.models.user import User
@@ -418,11 +419,25 @@ def take_medicine(
 ) -> TakeMedicineResponse:
     """Take stock using FEFO ordering across non-expired batches."""
     medicine = _get_owned_medicine(db, med_id, current_user.family_id)
+    patient_profile = None
+    if payload.patient_profile_id is not None:
+        patient_profile = db.scalar(
+            select(HealthProfile).where(
+                HealthProfile.id == payload.patient_profile_id,
+                HealthProfile.family_id == current_user.family_id,
+            )
+        )
+        if patient_profile is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="指定的用药人健康档案不存在",
+            )
     result = execute_fefo_take(
         db=db,
         medicine=medicine,
         user=current_user,
         amount=payload.amount,
         note=payload.note,
+        patient_profile=patient_profile,
     )
     return TakeMedicineResponse(**result)

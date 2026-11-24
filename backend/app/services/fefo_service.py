@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.batch import Batch
+from app.models.health_profile import HealthProfile
 from app.models.medicine import Medicine
 from app.models.usage_log import UsageLog
 from app.models.user import User
@@ -19,6 +20,7 @@ def execute_fefo_take(
     user: User,
     amount: float,
     note: str | None = None,
+    patient_profile: HealthProfile | None = None,
     today: date | None = None,
 ) -> dict:
     """Deduct stock across non-expired batches in FEFO order inside a single transaction."""
@@ -54,6 +56,7 @@ def execute_fefo_take(
 
     remaining_to_take = round(amount, 4)
     deductions: list[dict] = []
+    patient_name = patient_profile.name if patient_profile is not None else None
 
     try:
         for batch, eff_date in eligible:
@@ -68,6 +71,8 @@ def execute_fefo_take(
                 family_id=medicine.family_id,
                 batch_id=batch.id,
                 user_id=user.id,
+                patient_profile_id=patient_profile.id if patient_profile is not None else None,
+                patient_name=patient_name,
                 action_type="OUT_FEFO",
                 delta=-deduct,
                 note=note or f"FEFO 取用 {medicine.name}",
@@ -99,5 +104,6 @@ def execute_fefo_take(
         "requested_amount": round(amount, 4),
         "total_deducted": round(sum(item["deducted"] for item in deductions), 4),
         "remaining_available_qty": remaining_available_qty,
+        "patient_name": patient_name,
         "deductions": deductions,
     }

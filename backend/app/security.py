@@ -1,15 +1,17 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
 import secrets
 
 import bcrypt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
+from app.models.auth_security import RefreshToken
 from app.models.family import Family
 from app.models.user import User
 
@@ -34,16 +36,77 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
         return False
 
 
-def create_access_token(user_id: int, username: str) -> str:
-    """Create a signed JWT access token for the given user."""
+def create_access_token(
+    user_id: int,
+    username: str,
+    token_version: int = 1,
+) -> str:
+    """Create a signed JWT access token bound to the user's token_version."""
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "username": username,
+        "tv": token_version,
+        "type": "access",
         "iat": now,
-        "exp": now + timedelta(hours=settings.JWT_EXPIRE_HOURS),
+        "exp": now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
     }
     return jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+
+
+def generate_refresh_token_raw() -> str:
+    """Generate a high-entropy opaque refresh token string."""
+    return secrets.token_urlsafe(48)
+
+
+def hash_token(raw_token: str) -> str:
+    """Compute SHA-256 hex digest for storing refresh tokens safely."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def issue_refresh_token(
+    db: Session,
+    user: User,
+    device_info: str = "H5",
+) -> str:
+    """Persist a new refresh token row and return its raw token string."""
+    raw = generate_refresh_token_raw()
+    row = RefreshToken(
+        user_id=user.id,
+        token_hash=hash_token(raw),
+        device_info=(device_info or "H5")[:80],
+        expires_at=datetime.now() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+    )
+    db.add(row)
+    return raw
+
+
+def revoke_user_refresh_tokens(db: Session, user_id: int) -> None:
+    """Revoke all active refresh tokens belonging to the given user."""
+    db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user_id, RefreshToken.revoked == False)  # noqa: E712
+        .values(revoked=True)
+    )
+
+
+def mask_phone(phone: str | None) -> str | None:
+    """Mask mainland phone number for display (e.g., 138****8000)."""
+    if not phone:
+        return None
+    cleaned = phone.strip()
+    if len(cleaned) >= 7:
+        return f"{cleaned[:3]}****{cleaned[-4:]}"
+    return "****"
+
+
+def mask_email(email: str | None) -> str | None:
+    """Mask email local part for display (e.g., ad***@example.com)."""
+    if not email or "@" not in email:
+        return None
+    local, domain = email.strip().split("@", 1)
+    prefix = local[:2] if len(local) >= 2 else local[:1]
+    return f"{prefix}***@{domain}"
 
 
 def decode_access_token(token: str) -> dict:
@@ -87,10 +150,17 @@ def get_current_user(
         ) from exc
 
     user = db.get(User, user_id)
-    if user is None:
+    if user is None or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="用户不存在或凭证已失效",
+            detail="用户不存在、已注销或凭证已失效",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    token_version = payload.get("tv")
+    if token_version is not None and token_version != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录凭证已失效，请重新登录",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user

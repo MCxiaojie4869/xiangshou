@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.family import Family
+from app.models.health_profile import HealthProfile
 from app.models.user import User
 from app.schemas.family import (
     FamilyDetailOut,
@@ -25,7 +26,7 @@ def _build_family_detail(db: Session, family_id: int) -> FamilyDetailOut:
 
     members = db.scalars(
         select(User)
-        .where(User.family_id == family_id)
+        .where(User.family_id == family_id, User.is_active == True)  # noqa: E712
         .order_by(case((User.role == "admin", 0), else_=1), User.id.asc())
     ).all()
     return FamilyDetailOut(
@@ -37,24 +38,34 @@ def _build_family_detail(db: Session, family_id: int) -> FamilyDetailOut:
     )
 
 
-def _promote_next_admin_if_needed(
+def promote_next_admin_if_needed(
     db: Session,
     family_id: int,
     leaving_user: User,
 ) -> None:
-    """Promote the earliest remaining member to admin if the sole admin is leaving."""
+    """Promote the earliest remaining active member to admin if the sole admin is leaving."""
     if leaving_user.role != "admin":
         return
 
     remaining = list(
         db.scalars(
             select(User)
-            .where(User.family_id == family_id, User.id != leaving_user.id)
+            .where(
+                User.family_id == family_id,
+                User.id != leaving_user.id,
+                User.is_active == True,  # noqa: E712
+            )
             .order_by(User.id.asc())
         ).all()
     )
     if remaining and not any(member.role == "admin" for member in remaining):
         remaining[0].role = "admin"
+
+
+def _move_user_health_profile(db: Session, user_id: int, target_family_id: int) -> None:
+    profile = db.scalar(select(HealthProfile).where(HealthProfile.user_id == user_id))
+    if profile is not None:
+        profile.family_id = target_family_id
 
 
 @router.get("", response_model=FamilyDetailOut)
@@ -85,9 +96,10 @@ def join_family(
             detail="您当前已在该家庭空间中",
         )
 
-    _promote_next_admin_if_needed(db, current_user.family_id, current_user)
+    promote_next_admin_if_needed(db, current_user.family_id, current_user)
     current_user.family_id = target.id
     current_user.role = "member"
+    _move_user_health_profile(db, current_user.id, target.id)
     db.commit()
     return _build_family_detail(db, target.id)
 
@@ -101,7 +113,10 @@ def leave_family(
     """Leave a shared family and create a fresh personal family cabinet as admin."""
     member_count = (
         db.scalar(
-            select(func.count(User.id)).where(User.family_id == current_user.family_id)
+            select(func.count(User.id)).where(
+                User.family_id == current_user.family_id,
+                User.is_active == True,  # noqa: E712
+            )
         )
         or 0
     )
@@ -111,7 +126,7 @@ def leave_family(
             detail="当前家庭仅您一人，无需退出；如需更换家庭请直接输入目标邀请码加入",
         )
 
-    _promote_next_admin_if_needed(db, current_user.family_id, current_user)
+    promote_next_admin_if_needed(db, current_user.family_id, current_user)
 
     new_name = (
         payload.new_family_name
@@ -127,6 +142,7 @@ def leave_family(
 
     current_user.family_id = new_family.id
     current_user.role = "admin"
+    _move_user_health_profile(db, current_user.id, new_family.id)
     db.commit()
     return _build_family_detail(db, new_family.id)
 
@@ -173,6 +189,7 @@ def transfer_admin(
         select(User).where(
             User.id == payload.target_user_id,
             User.family_id == current_user.family_id,
+            User.is_active == True,  # noqa: E712
         )
     )
     if target_user is None:
@@ -209,6 +226,7 @@ def remove_family_member(
         select(User).where(
             User.id == user_id,
             User.family_id == current_user.family_id,
+            User.is_active == True,  # noqa: E712
         )
     )
     if target_user is None:
@@ -226,6 +244,7 @@ def remove_family_member(
 
     target_user.family_id = personal_family.id
     target_user.role = "admin"
+    _move_user_health_profile(db, target_user.id, personal_family.id)
     db.commit()
     return _build_family_detail(db, current_user.family_id)
 

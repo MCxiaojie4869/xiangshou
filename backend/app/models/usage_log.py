@@ -19,6 +19,12 @@ class UsageLog(Base):
         nullable=True,
     )
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
+    patient_profile_id: Mapped[int | None] = mapped_column(
+        ForeignKey("health_profiles.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
+    patient_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
     action_type: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
     delta: Mapped[float] = mapped_column(Float, nullable=False)
     note: Mapped[str | None] = mapped_column(String(255), nullable=True)

@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from "vue";
 import { onLoad, onShow } from "@dcloudio/uni-app";
 import { discardBatchApi, openBatchApi } from "@/api/batch";
+import { listHealthProfilesApi } from "@/api/healthProfile";
 import {
   deleteMedicineApi,
   getMedicineDetailApi,
@@ -9,10 +10,12 @@ import {
 } from "@/api/medicine";
 import type {
   BatchOut,
+  HealthProfileOut,
   MedicineDetailOut,
   TakeMedicineResponse,
 } from "@/api/types";
 import BatchCard from "@/components/BatchCard.vue";
+import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { useUserStore } from "@/stores/user";
 import {
@@ -35,6 +38,8 @@ const showTakeModal = ref(false);
 const takeAmount = ref("1");
 const takeNote = ref("");
 const taking = ref(false);
+const healthProfiles = ref<HealthProfileOut[]>([]);
+const selectedPatientId = ref<number | null>(null);
 
 // FEFO result modal state
 const showTakeResultModal = ref(false);
@@ -72,6 +77,38 @@ const previewEffectiveDate = computed(() => {
   );
 });
 
+const selectedPatientProfile = computed<HealthProfileOut | null>(() => {
+  if (selectedPatientId.value === null) return null;
+  return (
+    healthProfiles.value.find((item) => item.id === selectedPatientId.value) ||
+    null
+  );
+});
+
+const patientSafetyTip = computed<string>(() => {
+  const p = selectedPatientProfile.value;
+  if (!p) return "";
+  const parts: string[] = [];
+  if (p.allergies.length > 0) {
+    parts.push(`过敏史：${p.allergies.join("、")}`);
+  }
+  if (p.special_status) {
+    parts.push(p.special_status);
+  }
+  if (detail.value && p.age_group && detail.value.target_group !== p.age_group) {
+    if (p.age_group === "儿童专用") {
+      parts.push(
+        `本品标示「${detail.value.target_group}」，儿童用药前请核对儿科剂量或遵医嘱`,
+      );
+    } else if (detail.value.target_group !== "成人通用") {
+      parts.push(
+        `本品适用「${detail.value.target_group}」（与该成员「${p.age_group}」不同）`,
+      );
+    }
+  }
+  return parts.join(" · ");
+});
+
 onLoad((options) => {
   medId.value = Number(options?.id || 0);
 });
@@ -83,6 +120,11 @@ onShow(async () => {
   if (medId.value > 0) {
     await loadDetail();
   }
+  listHealthProfilesApi()
+    .then((list) => {
+      healthProfiles.value = list;
+    })
+    .catch(() => undefined);
 });
 
 async function loadDetail(): Promise<void> {
@@ -101,6 +143,7 @@ function openTakeModal(): void {
   }
   takeAmount.value = detail.value.available_qty < 1 ? formatQty(detail.value.available_qty) : "1";
   takeNote.value = "";
+  selectedPatientId.value = null;
   showTakeModal.value = true;
 }
 
@@ -125,6 +168,7 @@ async function submitTake(): Promise<void> {
     const res = await takeMedicineApi(medId.value, {
       amount,
       note: takeNote.value.trim() || undefined,
+      patient_profile_id: selectedPatientId.value ?? undefined,
     });
     showTakeModal.value = false;
     takeResult.value = res;
@@ -331,6 +375,8 @@ function confirmDeleteMedicine(): void {
         @open="openMarkOpenedModal"
         @discard="openDiscardModal"
       />
+
+      <MedicalDisclaimer variant="compact" />
     </template>
 
     <!-- FEFO 取用弹窗 -->
@@ -355,6 +401,31 @@ function confirmDeleteMedicine(): void {
           </view>
         </view>
 
+        <view v-if="healthProfiles.length > 0" class="field-group">
+          <text class="field-label">本次用药人（选填 · 关联健康档案安全提示）</text>
+          <view class="preset-row" style="margin-top: 2px">
+            <text
+              class="preset-chip"
+              :class="{ 'is-active': selectedPatientId === null }"
+              @click="selectedPatientId = null"
+            >
+              不指定
+            </text>
+            <text
+              v-for="hp in healthProfiles"
+              :key="hp.id"
+              class="preset-chip"
+              :class="{ 'is-active': selectedPatientId === hp.id }"
+              @click="selectedPatientId = hp.id"
+            >
+              {{ hp.name }}
+            </text>
+          </view>
+          <view v-if="patientSafetyTip" class="patient-alert-box">
+            <text class="patient-alert-text">⚠ 注意：{{ patientSafetyTip }}</text>
+          </view>
+        </view>
+
         <view class="field-group">
           <text class="field-label">取用备注（选填）</text>
           <input
@@ -364,6 +435,8 @@ function confirmDeleteMedicine(): void {
             placeholder="如：感冒发热应急取用"
           />
         </view>
+
+        <MedicalDisclaimer variant="compact" />
 
         <view class="modal-footer">
           <button class="btn-outline modal-btn" @click="showTakeModal = false">
@@ -389,7 +462,7 @@ function confirmDeleteMedicine(): void {
       <view class="modal-card xs-pop-in">
         <text class="modal-title">FEFO 自动扣减完成</text>
         <text class="modal-desc">
-          本次共取用 {{ formatQty(takeResult.total_deducted) }}，剩余可用 {{ formatQty(takeResult.remaining_available_qty) }}：
+          {{ takeResult.patient_name ? `用药人：${takeResult.patient_name} · ` : "" }}本次共取用 {{ formatQty(takeResult.total_deducted) }}，剩余可用 {{ formatQty(takeResult.remaining_available_qty) }}：
         </text>
 
         <view class="deduction-list">
@@ -743,10 +816,27 @@ function confirmDeleteMedicine(): void {
 .modal-card {
   width: 100%;
   max-width: 440px;
+  max-height: 86vh;
+  overflow-y: auto;
   background-color: #FFFFFF;
   border-radius: 14px;
   padding: 18px;
   box-shadow: 0 12px 32px rgba(17, 24, 22, 0.18);
+}
+
+.patient-alert-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background-color: var(--status-urgent-bg);
+  border: 1px solid #F2B8B5;
+}
+
+.patient-alert-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-urgent);
+  line-height: 1.45;
 }
 
 .modal-title {

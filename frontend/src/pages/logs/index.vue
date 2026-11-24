@@ -140,6 +140,9 @@ function formatDeltaText(log: UsageLogOut): string {
         <view class="log-bottom">
           <text class="log-meta">
             操作人：{{ log.user_nickname }}
+            <text v-if="log.patient_name" class="patient-inline-tag">
+              · 用药人：{{ log.patient_name }}
+            </text>
             <text v-if="log.batch_id"> · 批次 #{{ log.batch_id }}</text>
           </text>
           <text class="log-time">{{ formatDateTime(log.created_at) }}</text>
@@ -322,6 +325,11 @@ function formatDeltaText(log: UsageLogOut): string {
 .log-time {
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.patient-inline-tag {
+  color: var(--color-primary-dark);
+  font-weight: 600;
 }
 
 .load-more-btn {

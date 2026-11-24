@@ -1,4 +1,5 @@
 export const TOKEN_STORAGE_KEY = "xiangshou_token";
+export const REFRESH_TOKEN_STORAGE_KEY = "xiangshou_refresh_token";
 export const USER_STORAGE_KEY = "xiangshou_user";
 
 export const API_BASE_URL = (
@@ -6,6 +7,7 @@ export const API_BASE_URL = (
 ).replace(/\/+$/, "");
 
 let isRedirectingToLogin = false;
+let refreshPromise: Promise<string | null> | null = null;
 
 export interface RequestOptions {
   url: string;
@@ -14,6 +16,16 @@ export interface RequestOptions {
   params?: Record<string, string | number | boolean | null | undefined>;
   skipAuth?: boolean;
   silentError?: boolean;
+  _retryAfterRefresh?: boolean;
+}
+
+function getClientTypeHeader(): string {
+  /* #ifdef H5 */
+  return "H5";
+  /* #endif */
+  /* #ifndef H5 */
+  return "mp-weixin";
+  /* #endif */
 }
 
 function buildUrl(
@@ -55,10 +67,62 @@ function extractErrorMessage(data: unknown, statusCode: number): string {
 export function clearAuthStorage(): void {
   try {
     uni.removeStorageSync(TOKEN_STORAGE_KEY);
+    uni.removeStorageSync(REFRESH_TOKEN_STORAGE_KEY);
     uni.removeStorageSync(USER_STORAGE_KEY);
   } catch {
     // ignore storage errors
   }
+}
+
+function tryRefreshAccessToken(): Promise<string | null> {
+  if (refreshPromise) return refreshPromise;
+  const refreshToken = uni.getStorageSync(REFRESH_TOKEN_STORAGE_KEY) as
+    | string
+    | undefined;
+  if (!refreshToken) {
+    return Promise.resolve(null);
+  }
+
+  refreshPromise = new Promise<string | null>((resolve) => {
+    uni.request({
+      url: buildUrl("/api/auth/refresh"),
+      method: "POST",
+      data: { refresh_token: refreshToken },
+      header: {
+        "Content-Type": "application/json",
+        "X-Client-Type": getClientTypeHeader(),
+      },
+      success: (res) => {
+        if (
+          res.statusCode === 200 &&
+          res.data &&
+          typeof res.data === "object" &&
+          "access_token" in res.data
+        ) {
+          const payload = res.data as {
+            access_token: string;
+            refresh_token?: string;
+            user?: unknown;
+          };
+          uni.setStorageSync(TOKEN_STORAGE_KEY, payload.access_token);
+          if (payload.refresh_token) {
+            uni.setStorageSync(REFRESH_TOKEN_STORAGE_KEY, payload.refresh_token);
+          }
+          if (payload.user) {
+            uni.setStorageSync(USER_STORAGE_KEY, JSON.stringify(payload.user));
+          }
+          resolve(payload.access_token);
+          return;
+        }
+        resolve(null);
+      },
+      fail: () => resolve(null),
+    });
+  }).finally(() => {
+    refreshPromise = null;
+  });
+
+  return refreshPromise;
 }
 
 export function request<T>(options: RequestOptions): Promise<T> {
@@ -66,6 +130,7 @@ export function request<T>(options: RequestOptions): Promise<T> {
   const url = buildUrl(options.url, options.params);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    "X-Client-Type": getClientTypeHeader(),
   };
 
   if (!options.skipAuth) {
@@ -89,7 +154,7 @@ export function request<T>(options: RequestOptions): Promise<T> {
       method: requestMethod as UniApp.RequestOptions["method"],
       data: options.data as UniApp.RequestOptions["data"],
       header: headers,
-      success: (res) => {
+      success: async (res) => {
         const statusCode = res.statusCode ?? 0;
         if (statusCode >= 200 && statusCode < 300) {
           resolve(res.data as T);
@@ -97,6 +162,16 @@ export function request<T>(options: RequestOptions): Promise<T> {
         }
 
         if (statusCode === 401 && !options.skipAuth) {
+          if (!options._retryAfterRefresh && options.url !== "/api/auth/refresh") {
+            const nextToken = await tryRefreshAccessToken();
+            if (nextToken) {
+              request<T>({ ...options, _retryAfterRefresh: true })
+                .then(resolve)
+                .catch(reject);
+              return;
+            }
+          }
+
           clearAuthStorage();
           if (!isRedirectingToLogin) {
             isRedirectingToLogin = true;
@@ -123,7 +198,7 @@ export function request<T>(options: RequestOptions): Promise<T> {
       },
       fail: (err) => {
         const msg = err?.errMsg
-          ? `网络连接失败，请确认后端服务已启动`
+          ? "网络连接失败，请确认后端服务已启动"
           : "网络请求失败";
         if (!options.silentError) {
           uni.showToast({ title: msg, icon: "none", duration: 2500 });

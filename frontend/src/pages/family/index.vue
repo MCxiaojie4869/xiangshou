@@ -1,24 +1,11 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import { computed, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
-import {
-  getSchedulerStatusApi,
-  refreshExpiryStatusApi,
-} from "@/api/recognize";
-import type { FamilyMemberOut, SchedulerStatusOut } from "@/api/types";
+import type { FamilyMemberOut } from "@/api/types";
 import BottomNav from "@/components/BottomNav.vue";
+import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import { useMedicineStore } from "@/stores/medicine";
 import { useUserStore } from "@/stores/user";
-import { compressImageToBase64 } from "@/utils/image";
-
-const PRESET_AVATARS = [
-  { label: "青绿守护", url: "/static/avatars/avatar-teal.png" },
-  { label: "清新薄荷", url: "/static/avatars/avatar-mint.png" },
-  { label: "晴空护航", url: "/static/avatars/avatar-sky.png" },
-  { label: "暖阳长辈", url: "/static/avatars/avatar-amber.png" },
-  { label: "萌芽宝贝", url: "/static/avatars/avatar-coral.png" },
-  { label: "家庭药师", url: "/static/avatars/avatar-doctor.png" },
-];
 
 const userStore = useUserStore();
 const medicineStore = useMedicineStore();
@@ -31,191 +18,39 @@ const savingName = ref(false);
 const joining = ref(false);
 const leaving = ref(false);
 const resettingCode = ref(false);
-const schedulerStatus = ref<SchedulerStatusOut | null>(null);
-const refreshingExpiry = ref(false);
-const lastRefreshTip = ref("");
-
-// Edit profile modal state
-const showProfileModal = ref(false);
-const profileNickname = ref("");
-const profileAvatarUrl = ref<string | null>(null);
-const uploadingAvatar = ref(false);
-const savingProfile = ref(false);
-
-// Change password modal state
-const showPasswordModal = ref(false);
-const passwordForm = reactive({
-  oldPassword: "",
-  newPassword: "",
-  confirmPassword: "",
-});
-const savingPassword = ref(false);
 
 const avatarChar = computed(() => {
   const nick = userStore.user?.nickname || userStore.user?.username || "箱";
   return nick.slice(0, 1).toUpperCase();
 });
 
-const previewAvatarChar = computed(() => {
-  const nick =
-    profileNickname.value.trim() ||
-    userStore.user?.nickname ||
-    userStore.user?.username ||
-    "箱";
-  return nick.slice(0, 1).toUpperCase();
-});
+const canLeaveFamily = computed(
+  () => (userStore.family?.members?.length ?? 0) > 1,
+);
 
 function memberAvatarChar(member: FamilyMemberOut): string {
   const nick = member.nickname || member.username || "箱";
   return nick.slice(0, 1).toUpperCase();
 }
 
-const canLeaveFamily = computed(
-  () => (userStore.family?.members?.length ?? 0) > 1,
-);
-
 onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
   ready.value = true;
   try {
-    const [, , , sched] = await Promise.all([
+    await Promise.all([
       userStore.fetchMe(),
       userStore.fetchFamily(),
       medicineStore.fetchDashboard(),
-      getSchedulerStatusApi().catch(() => null),
     ]);
-    schedulerStatus.value = sched;
     familyNameInput.value = userStore.family?.name || "";
   } catch {
     // error toast handled by request wrapper
   }
 });
 
-function openProfileModal(): void {
-  profileNickname.value = userStore.user?.nickname || "";
-  profileAvatarUrl.value = userStore.user?.avatar_url || null;
-  showProfileModal.value = true;
-}
-
-function handleChooseAvatar(): void {
-  uni.chooseImage({
-    count: 1,
-    sizeType: ["compressed"],
-    sourceType: ["album", "camera"],
-    success: async (res) => {
-      const rawPaths = res.tempFilePaths;
-      const path = Array.isArray(rawPaths) ? rawPaths[0] : rawPaths;
-      if (!path) return;
-      uploadingAvatar.value = true;
-      try {
-        const compressed = await compressImageToBase64(path, 256, 0.78);
-        if (compressed.length > 280000) {
-          uni.showToast({
-            title: "图片体积过大，请换一张更小的图片",
-            icon: "none",
-          });
-          return;
-        }
-        profileAvatarUrl.value = compressed;
-      } catch (err) {
-        uni.showToast({
-          title: err instanceof Error ? err.message : "头像读取失败",
-          icon: "none",
-        });
-      } finally {
-        uploadingAvatar.value = false;
-      }
-    },
-  });
-}
-
-function selectPresetAvatar(url: string): void {
-  profileAvatarUrl.value = url;
-}
-
-function resetDefaultAvatar(): void {
-  profileAvatarUrl.value = null;
-}
-
-async function saveProfile(): Promise<void> {
-  const clean = profileNickname.value.trim();
-  if (!clean) {
-    uni.showToast({ title: "昵称不能为空", icon: "none" });
-    return;
-  }
-  savingProfile.value = true;
-  try {
-    await userStore.updateProfile({
-      nickname: clean,
-      avatar_url: profileAvatarUrl.value,
-    });
-    showProfileModal.value = false;
-    uni.showToast({ title: "个人资料已更新", icon: "success" });
-  } catch {
-    // handled in request wrapper
-  } finally {
-    savingProfile.value = false;
-  }
-}
-
-function openPasswordModal(): void {
-  passwordForm.oldPassword = "";
-  passwordForm.newPassword = "";
-  passwordForm.confirmPassword = "";
-  showPasswordModal.value = true;
-}
-
-async function submitChangePassword(): Promise<void> {
-  if (!passwordForm.oldPassword) {
-    uni.showToast({ title: "请输入当前密码", icon: "none" });
-    return;
-  }
-  if (passwordForm.newPassword.length < 6) {
-    uni.showToast({ title: "新密码至少需要 6 位", icon: "none" });
-    return;
-  }
-  if (passwordForm.newPassword !== passwordForm.confirmPassword) {
-    uni.showToast({ title: "两次输入的新密码不一致", icon: "none" });
-    return;
-  }
-  savingPassword.value = true;
-  try {
-    await userStore.changePassword(
-      passwordForm.oldPassword,
-      passwordForm.newPassword,
-    );
-    showPasswordModal.value = false;
-    uni.showToast({ title: "密码修改成功", icon: "success" });
-  } catch {
-    // handled in request wrapper
-  } finally {
-    savingPassword.value = false;
-  }
-}
-
-async function handleManualRefreshExpiry(): Promise<void> {
-  refreshingExpiry.value = true;
-  try {
-    const res = await refreshExpiryStatusApi();
-    lastRefreshTip.value = `已扫描 ${res.scanned_batches} 个批次，更新 ${res.updated_batches} 个状态（${res.refreshed_at}）`;
-    await Promise.all([
-      medicineStore.fetchDashboard(),
-      getSchedulerStatusApi()
-        .then((s) => {
-          schedulerStatus.value = s;
-        })
-        .catch(() => undefined),
-    ]);
-    uni.showToast({
-      title: `刷新完成：扫描 ${res.scanned_batches} 批`,
-      icon: "success",
-    });
-  } catch {
-    // handled in request wrapper
-  } finally {
-    refreshingExpiry.value = false;
-  }
+function navigateTo(url: string): void {
+  uni.navigateTo({ url });
 }
 
 function copyInviteCode(): void {
@@ -369,10 +204,10 @@ function confirmJoinFamily(): void {
 function confirmLogout(): void {
   uni.showModal({
     title: "退出登录",
-    content: "确定要退出当前账号并返回登录页吗？",
-    success: (res) => {
+    content: "确定要安全退出当前账号并销毁服务端登录凭证吗？",
+    success: async (res) => {
       if (!res.confirm) return;
-      userStore.logout();
+      await userStore.logout();
       medicineStore.clearState();
       uni.reLaunch({ url: "/pages/login/index" });
     },
@@ -382,10 +217,13 @@ function confirmLogout(): void {
 
 <template>
   <view v-if="ready" class="page-shell">
-    <!-- 当前用户卡片 + 个人资料/密码操作 -->
-    <view class="card user-card xs-fade-up">
+    <!-- 个人中心卡片 -->
+    <view
+      class="card user-card xs-fade-up xs-pressable"
+      @click="navigateTo('/pages/profile/index')"
+    >
       <view class="user-header-row">
-        <view class="avatar-wrap xs-pressable" @click="openProfileModal">
+        <view class="avatar-wrap">
           <view class="avatar-circle">
             <image
               v-if="userStore.user?.avatar_url"
@@ -406,27 +244,59 @@ function confirmLogout(): void {
         <view class="user-info">
           <view class="user-top">
             <text class="user-nickname">{{ userStore.user?.nickname }}</text>
+            <text
+              v-if="userStore.user?.relation_label"
+              class="relation-pill"
+            >
+              {{ userStore.user.relation_label }}
+            </text>
             <text class="role-pill" :class="{ 'is-admin': userStore.isAdmin }">
               {{ userStore.isAdmin ? "家庭管理员" : "家庭成员" }}
             </text>
           </view>
-          <text class="user-username">@{{ userStore.user?.username }}</text>
+          <text class="user-username">
+            @{{ userStore.user?.username }}
+            <text v-if="userStore.user?.phone_bound">
+              · {{ userStore.user.phone_masked }}
+            </text>
+          </text>
+          <text v-if="userStore.user?.bio" class="user-bio">
+            {{ userStore.user.bio }}
+          </text>
         </view>
+        <text class="profile-enter-arrow">资料 ›</text>
       </view>
+    </view>
 
-      <view class="profile-action-row">
-        <button
-          class="btn-outline profile-mini-btn xs-pressable"
-          @click="openProfileModal"
-        >
-          编辑资料
-        </button>
-        <button
-          class="btn-outline profile-mini-btn xs-pressable"
-          @click="openPasswordModal"
-        >
-          修改密码
-        </button>
+    <!-- 2x2 功能导航区 -->
+    <view class="hub-grid xs-fade-up" style="animation-delay: 40ms">
+      <view
+        class="card hub-tile xs-pressable"
+        @click="navigateTo('/pages/profile/index')"
+      >
+        <text class="hub-title">个人资料</text>
+        <text class="hub-sub">头像 · 称谓 · 简介</text>
+      </view>
+      <view
+        class="card hub-tile xs-pressable"
+        @click="navigateTo('/pages/health-profiles/index')"
+      >
+        <text class="hub-title">健康档案</text>
+        <text class="hub-sub">过敏史 · 老人儿童代管</text>
+      </view>
+      <view
+        class="card hub-tile xs-pressable"
+        @click="navigateTo('/pages/security/index')"
+      >
+        <text class="hub-title">账号与安全</text>
+        <text class="hub-sub">绑定手机 · 登录记录</text>
+      </view>
+      <view
+        class="card hub-tile xs-pressable"
+        @click="navigateTo('/pages/settings/index')"
+      >
+        <text class="hub-title">系统设置</text>
+        <text class="hub-sub">效期引擎 · 免责声明</text>
       </view>
     </view>
 
@@ -434,7 +304,7 @@ function confirmLogout(): void {
     <view
       v-if="userStore.family"
       class="card family-card xs-fade-up"
-      style="animation-delay: 50ms"
+      style="animation-delay: 80ms"
     >
       <view class="family-header">
         <view v-if="!editingName" class="family-title-row">
@@ -507,10 +377,10 @@ function confirmLogout(): void {
     <view
       v-if="userStore.family"
       class="card members-card xs-fade-up"
-      style="animation-delay: 100ms"
+      style="animation-delay: 120ms"
     >
       <view class="section-top">
-        <text class="section-title">家庭成员</text>
+        <text class="section-title">家庭账号成员</text>
         <text class="section-count">
           {{ userStore.family.members.length }} 人
         </text>
@@ -573,10 +443,10 @@ function confirmLogout(): void {
     </view>
 
     <!-- 加入 / 更换家庭 -->
-    <view class="card join-card xs-fade-up" style="animation-delay: 140ms">
+    <view class="card join-card xs-fade-up" style="animation-delay: 160ms">
       <text class="section-title">加入 / 更换家庭</text>
       <text class="join-desc">
-        输入家人提供的 6 位邀请码，即可加入或切换至目标共享药箱（后续可随时更换或退出）：
+        输入家人提供的 6 位邀请码，即可加入或切换至目标共享药箱（您的个人健康档案将自动随同迁移）：
       </text>
       <view class="join-row">
         <input
@@ -596,202 +466,24 @@ function confirmLogout(): void {
       </view>
     </view>
 
-    <!-- 效期定时预警引擎 -->
-    <view class="card scheduler-card xs-fade-up" style="animation-delay: 180ms">
-      <view class="section-top">
-        <text class="section-title">效期定时预警引擎</text>
-        <text
-          class="sched-pill"
-          :class="{ 'is-running': schedulerStatus?.running }"
-        >
-          {{ schedulerStatus?.running ? "定时运行中" : "后台待命" }}
-        </text>
-      </view>
-      <text class="sched-desc">
-        调度周期：{{ schedulerStatus?.schedule || "每日 00:05" }} 自动全库扫描并同步批次预警等级
-      </text>
-      <text v-if="lastRefreshTip" class="sched-tip">{{ lastRefreshTip }}</text>
-      <button
-        class="btn-outline sched-btn xs-pressable"
-        :disabled="refreshingExpiry"
-        @click="handleManualRefreshExpiry"
-      >
-        {{ refreshingExpiry ? "扫描中..." : "立即扫描刷新全库效期" }}
-      </button>
-    </view>
-
     <!-- 退出登录 -->
     <button class="btn-danger-outline logout-btn xs-pressable" @click="confirmLogout">
       退出登录
     </button>
 
+    <MedicalDisclaimer variant="compact" />
+
     <BottomNav
       active="family"
       :restock-count="medicineStore.dashboard?.low_stock_count ?? 0"
     />
-
-    <!-- 编辑个人资料弹窗 -->
-    <view
-      v-if="showProfileModal"
-      class="modal-mask xs-mask-in"
-      @click.self="!savingProfile && (showProfileModal = false)"
-    >
-      <view class="modal-card xs-pop-in">
-        <text class="modal-title">编辑个人资料</text>
-        <text class="modal-desc">
-          登录账号：@{{ userStore.user?.username }}（账号不可修改）
-        </text>
-
-        <view class="avatar-editor-box">
-          <view class="avatar-preview-circle">
-            <image
-              v-if="profileAvatarUrl"
-              :src="profileAvatarUrl"
-              mode="aspectFill"
-              class="avatar-preview-img"
-            />
-            <text v-else class="avatar-preview-text">{{ previewAvatarChar }}</text>
-          </view>
-          <view class="avatar-btn-row">
-            <button
-              class="btn-outline avatar-op-btn xs-pressable"
-              :disabled="uploadingAvatar || savingProfile"
-              @click="handleChooseAvatar"
-            >
-              {{ uploadingAvatar ? "处理中..." : "上传相册/拍照" }}
-            </button>
-            <button
-              class="btn-outline avatar-op-btn xs-pressable"
-              :disabled="savingProfile || !profileAvatarUrl"
-              @click="resetDefaultAvatar"
-            >
-              恢复默认头像
-            </button>
-          </view>
-        </view>
-
-        <view class="field-group">
-          <text class="field-label">快捷内置头像（点击选用）</text>
-          <view class="preset-avatar-grid">
-            <view
-              v-for="item in PRESET_AVATARS"
-              :key="item.url"
-              class="preset-avatar-item xs-pressable"
-              :class="{ 'is-selected': profileAvatarUrl === item.url }"
-              @click="selectPresetAvatar(item.url)"
-            >
-              <image
-                :src="item.url"
-                mode="aspectFill"
-                class="preset-avatar-img"
-              />
-              <text class="preset-avatar-label">{{ item.label }}</text>
-            </view>
-          </view>
-        </view>
-
-        <view class="field-group">
-          <text class="field-label">显示昵称 *</text>
-          <input
-            v-model="profileNickname"
-            class="modal-input"
-            type="text"
-            maxlength="50"
-            placeholder="请输入家庭内展示昵称"
-            @confirm="saveProfile"
-          />
-        </view>
-
-        <view class="modal-footer">
-          <button
-            class="btn-outline modal-btn"
-            @click="showProfileModal = false"
-          >
-            取消
-          </button>
-          <button
-            class="btn-primary modal-btn xs-pressable"
-            :disabled="savingProfile"
-            @click="saveProfile"
-          >
-            {{ savingProfile ? "保存中..." : "保存资料" }}
-          </button>
-        </view>
-      </view>
-    </view>
-
-    <!-- 修改密码弹窗 -->
-    <view
-      v-if="showPasswordModal"
-      class="modal-mask xs-mask-in"
-      @click.self="!savingPassword && (showPasswordModal = false)"
-    >
-      <view class="modal-card xs-pop-in">
-        <text class="modal-title">修改登录密码</text>
-        <text class="modal-desc">
-          为保障家庭药箱数据安全，请先验证原密码
-        </text>
-
-        <view class="field-group">
-          <text class="field-label">原密码 *</text>
-          <input
-            v-model="passwordForm.oldPassword"
-            class="modal-input"
-            type="password"
-            password
-            placeholder="请输入当前密码"
-          />
-        </view>
-
-        <view class="field-group">
-          <text class="field-label">新密码 *</text>
-          <input
-            v-model="passwordForm.newPassword"
-            class="modal-input"
-            type="password"
-            password
-            placeholder="请设置新密码（至少 6 位）"
-          />
-        </view>
-
-        <view class="field-group">
-          <text class="field-label">确认新密码 *</text>
-          <input
-            v-model="passwordForm.confirmPassword"
-            class="modal-input"
-            type="password"
-            password
-            placeholder="请再次输入新密码"
-            @confirm="submitChangePassword"
-          />
-        </view>
-
-        <view class="modal-footer">
-          <button
-            class="btn-outline modal-btn"
-            @click="showPasswordModal = false"
-          >
-            取消
-          </button>
-          <button
-            class="btn-primary modal-btn xs-pressable"
-            :disabled="savingPassword"
-            @click="submitChangePassword"
-          >
-            {{ savingPassword ? "提交中..." : "确认修改" }}
-          </button>
-        </view>
-      </view>
-    </view>
   </view>
 </template>
 
 <style scoped>
 .user-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  cursor: pointer;
 }
 
 .user-header-row {
@@ -805,7 +497,6 @@ function confirmLogout(): void {
   width: 52px;
   height: 52px;
   flex-shrink: 0;
-  cursor: pointer;
 }
 
 .avatar-circle {
@@ -856,6 +547,7 @@ function confirmLogout(): void {
 
 .user-info {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -864,7 +556,8 @@ function confirmLogout(): void {
 .user-top {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .user-nickname {
@@ -873,23 +566,59 @@ function confirmLogout(): void {
   color: var(--text-main);
 }
 
+.relation-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background-color: #F4F7F6;
+  color: var(--text-secondary);
+}
+
 .user-username {
   font-size: 12px;
   color: var(--text-muted);
 }
 
-.profile-action-row {
-  display: flex;
-  gap: 10px;
-  padding-top: 10px;
-  border-top: 1px solid #EEF3F1;
+.user-bio {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.profile-mini-btn {
-  flex: 1;
-  height: 36px;
-  line-height: 34px;
-  font-size: 13px;
+.profile-enter-arrow {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.hub-tile {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.hub-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.hub-sub {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 .role-pill {
@@ -908,8 +637,7 @@ function confirmLogout(): void {
 
 .family-card,
 .members-card,
-.join-card,
-.scheduler-card {
+.join-card {
   margin-bottom: 12px;
 }
 
@@ -1177,216 +905,11 @@ function confirmLogout(): void {
   flex-shrink: 0;
 }
 
-.sched-pill {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background-color: #EEF3F1;
-  color: var(--text-secondary);
-}
-
-.sched-pill.is-running {
-  background-color: var(--status-safe-bg);
-  color: var(--status-safe);
-}
-
-.sched-desc {
-  display: block;
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin-bottom: 8px;
-}
-
-.sched-tip {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--color-primary-dark);
-  background-color: var(--color-primary-soft);
-  padding: 6px 10px;
-  border-radius: 8px;
-  margin-bottom: 8px;
-}
-
-.sched-btn {
-  width: 100%;
-  height: 38px;
-  line-height: 36px;
-  font-size: 13px;
-}
-
 .logout-btn {
   width: 100%;
   height: 42px;
   line-height: 40px;
   font-size: 14px;
   margin-top: 4px;
-}
-
-.modal-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 95;
-  background-color: rgba(17, 24, 22, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-}
-
-.modal-card {
-  width: 100%;
-  max-width: 440px;
-  max-height: 86vh;
-  overflow-y: auto;
-  background-color: #FFFFFF;
-  border-radius: 14px;
-  padding: 18px;
-  box-shadow: 0 12px 32px rgba(17, 24, 22, 0.18);
-}
-
-.avatar-editor-box {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 12px;
-  background-color: #F6F9F8;
-  border: 1px solid #E2ECE9;
-  margin-bottom: 14px;
-}
-
-.avatar-preview-circle {
-  width: 68px;
-  height: 68px;
-  border-radius: 50%;
-  background-color: var(--color-primary);
-  border: 2.5px solid #FFFFFF;
-  box-shadow: 0 4px 12px rgba(13, 122, 111, 0.18);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-}
-
-.avatar-preview-img {
-  width: 100%;
-  height: 100%;
-  display: block;
-  border-radius: 50%;
-}
-
-.avatar-preview-text {
-  color: #FFFFFF;
-  font-size: 26px;
-  font-weight: 700;
-}
-
-.avatar-btn-row {
-  display: flex;
-  gap: 8px;
-  width: 100%;
-}
-
-.avatar-op-btn {
-  flex: 1;
-  height: 34px;
-  line-height: 32px;
-  font-size: 12px;
-  padding: 0 8px;
-}
-
-.avatar-op-btn[disabled] {
-  opacity: 0.45;
-}
-
-.preset-avatar-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-}
-
-.preset-avatar-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 4px;
-  border-radius: 10px;
-  border: 1.5px solid #E4ECE9;
-  background-color: #FAFDFC;
-  cursor: pointer;
-}
-
-.preset-avatar-item.is-selected {
-  border-color: var(--color-primary);
-  background-color: var(--color-primary-soft);
-}
-
-.preset-avatar-img {
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  display: block;
-}
-
-.preset-avatar-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.preset-avatar-item.is-selected .preset-avatar-label {
-  color: var(--color-primary-dark);
-}
-
-.modal-title {
-  display: block;
-  font-size: 17px;
-  font-weight: 700;
-  color: var(--text-main);
-  margin-bottom: 4px;
-}
-
-.modal-desc {
-  display: block;
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin-bottom: 14px;
-}
-
-.field-group {
-  margin-bottom: 12px;
-}
-
-.field-label {
-  display: block;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: 6px;
-}
-
-.modal-input {
-  width: 100%;
-  height: 40px;
-  border: 1px solid var(--border-line);
-  border-radius: 8px;
-  padding: 0 12px;
-  font-size: 14px;
-  color: var(--text-main);
-  background-color: #F9FBFA;
-}
-
-.modal-footer {
-  display: flex;
-  gap: 10px;
-  margin-top: 14px;
-}
-
-.modal-btn {
-  flex: 1;
 }
 </style>

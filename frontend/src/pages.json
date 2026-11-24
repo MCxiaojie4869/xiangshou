@@ -45,7 +45,31 @@
     {
       "path": "pages/family/index",
       "style": {
-        "navigationBarTitleText": "家庭空间"
+        "navigationBarTitleText": "我的与家庭"
+      }
+    },
+    {
+      "path": "pages/profile/index",
+      "style": {
+        "navigationBarTitleText": "个人资料"
+      }
+    },
+    {
+      "path": "pages/health-profiles/index",
+      "style": {
+        "navigationBarTitleText": "家庭健康档案"
+      }
+    },
+    {
+      "path": "pages/security/index",
+      "style": {
+        "navigationBarTitleText": "账号与安全"
+      }
+    },
+    {
+      "path": "pages/settings/index",
+      "style": {
+        "navigationBarTitleText": "系统设置"
       }
     }
   ],

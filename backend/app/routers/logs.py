@@ -56,6 +56,7 @@ def list_usage_logs(
                 unit=batch.unit if batch is not None else None,
                 user_id=log.user_id,
                 user_nickname=log.user.nickname if log.user is not None else "未知用户",
+                patient_name=log.patient_name,
                 action_type=log.action_type,
                 delta=log.delta,
                 note=log.note,

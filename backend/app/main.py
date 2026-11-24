@@ -5,7 +5,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.database import init_db
-from app.routers import auth, batches, catalog, family, logs, medicines, recognize
+from app.routers import (
+    auth,
+    batches,
+    catalog,
+    family,
+    health_profiles,
+    logs,
+    medicines,
+    recognize,
+)
 from app.services.scheduler import start_scheduler, stop_scheduler
 
 ALLOWED_METHOD_OVERRIDES = {"PATCH", "PUT", "DELETE"}
@@ -69,6 +78,7 @@ else:
 
 app.include_router(auth.router)
 app.include_router(family.router)
+app.include_router(health_profiles.router)
 app.include_router(medicines.router)
 app.include_router(batches.router)
 app.include_router(logs.router)

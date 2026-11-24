@@ -317,9 +317,9 @@ function goBackHub(): void {
     <view
       v-if="showModal"
       class="modal-mask xs-mask-in"
-      @click.self="!saving && (showModal = false)"
+      @click="!saving && (showModal = false)"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title">
           {{ editingId === null ? "添加代管健康档案" : "编辑健康档案" }}
         </text>

@@ -15,9 +15,9 @@ const recognizeStore = useRecognizeStore();
   <view
     v-if="recognizeStore.safetyGuideOpen"
     class="guide-mask xs-mask-in"
-    @click.self="recognizeStore.closeSafetyGuide()"
+    @click="recognizeStore.closeSafetyGuide()"
   >
-    <view class="guide-sheet xs-sheet-up">
+    <view class="guide-sheet xs-sheet-up" @click.stop>
       <view class="sheet-handle" />
       <view class="guide-header">
         <view class="guide-title-wrap">
@@ -62,7 +62,10 @@ const recognizeStore = useRecognizeStore();
 <style scoped>
 .guide-mask {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 96;
   background-color: rgba(17, 24, 22, 0.5);
   display: flex;

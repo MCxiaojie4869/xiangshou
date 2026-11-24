@@ -307,9 +307,9 @@ function goBackHub(): void {
     <view
       v-if="showBindModal"
       class="modal-mask xs-mask-in"
-      @click.self="!savingBind && (showBindModal = false)"
+      @click="!savingBind && (showBindModal = false)"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title">
           {{ bindType === "phone" ? "绑定 / 更换手机号" : "绑定 / 更换安全邮箱" }}
         </text>
@@ -378,9 +378,9 @@ function goBackHub(): void {
     <view
       v-if="showPasswordModal"
       class="modal-mask xs-mask-in"
-      @click.self="!savingPassword && (showPasswordModal = false)"
+      @click="!savingPassword && (showPasswordModal = false)"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title">修改登录密码</text>
         <text class="modal-desc">
           为保障家庭药箱数据安全，请先验证原密码
@@ -442,9 +442,9 @@ function goBackHub(): void {
     <view
       v-if="showDeactivateModal"
       class="modal-mask xs-mask-in"
-      @click.self="!deactivating && (showDeactivateModal = false)"
+      @click="!deactivating && (showDeactivateModal = false)"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title" style="color: #A61B1B">永久注销账号确认</text>
         <text class="modal-desc">
           注销后该用户名将不可再次登录，所有登录会话立即失效。请输入当前密码确认操作：

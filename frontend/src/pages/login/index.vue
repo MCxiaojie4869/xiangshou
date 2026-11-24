@@ -456,9 +456,9 @@ async function submitResetPassword(): Promise<void> {
     <view
       v-if="showResetModal"
       class="modal-mask xs-mask-in"
-      @click.self="!resettingPassword && (showResetModal = false)"
+      @click="!resettingPassword && (showResetModal = false)"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title">找回 / 重置登录密码</text>
         <text class="modal-desc">
           输入已注册用户名或绑定手机号/邮箱，通过验证码安全重置密码
@@ -549,9 +549,9 @@ async function submitResetPassword(): Promise<void> {
     <view
       v-if="showDisclaimerModal"
       class="modal-mask xs-mask-in"
-      @click.self="showDisclaimerModal = false"
+      @click="showDisclaimerModal = false"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <MedicalDisclaimer variant="card" />
         <view class="disclaimer-extra">
           <text class="disclaimer-item">1. 效期预警与开封折算依赖您录入的包装日期与实际开封时间，实际服药前请再三核对药盒钢印批号与性状。</text>

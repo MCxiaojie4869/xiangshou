@@ -424,9 +424,9 @@ async function toggleShowPaused(): Promise<void> {
     <view
       v-if="showAddModal"
       class="modal-mask xs-mask-in"
-      @click.self="showAddModal = false"
+      @click="showAddModal = false"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title">新增每日用药计划</text>
 
         <view class="field-group">

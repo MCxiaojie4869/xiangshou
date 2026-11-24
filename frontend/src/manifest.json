@@ -15,7 +15,10 @@
   "mp-weixin": {
     "appid": "",
     "setting": {
-      "urlCheck": false
+      "urlCheck": false,
+      "es6": true,
+      "enhance": true,
+      "compileHotReLoad": false
     },
     "usingComponents": true
   }

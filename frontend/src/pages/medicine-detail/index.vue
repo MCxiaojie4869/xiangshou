@@ -438,8 +438,8 @@ function confirmDeleteMedicine(): void {
     </template>
 
     <!-- FEFO 取用弹窗 -->
-    <view v-if="showTakeModal && detail" class="modal-mask xs-mask-in" @click.self="showTakeModal = false">
-      <view class="modal-card xs-pop-in">
+    <view v-if="showTakeModal && detail" class="modal-mask xs-mask-in" @click="showTakeModal = false">
+      <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title">用药登记（自动优先拿快过期的一盒）</text>
         <text class="modal-desc">
           {{ detail.name }} · 当前未过期可用余量：{{ formatQty(detail.available_qty) }} {{ detail.unit || "" }}
@@ -515,9 +515,9 @@ function confirmDeleteMedicine(): void {
     <view
       v-if="showTakeResultModal && takeResult"
       class="modal-mask xs-mask-in"
-      @click.self="showTakeResultModal = false"
+      @click="showTakeResultModal = false"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title">FEFO 自动扣减完成</text>
         <text class="modal-desc">
           {{ takeResult.patient_name ? `用药人：${takeResult.patient_name} · ` : "" }}本次共取用 {{ formatQty(takeResult.total_deducted) }}，剩余可用 {{ formatQty(takeResult.remaining_available_qty) }}：
@@ -551,9 +551,9 @@ function confirmDeleteMedicine(): void {
     <view
       v-if="showOpenModal && targetBatch"
       class="modal-mask xs-mask-in"
-      @click.self="showOpenModal = false"
+      @click="showOpenModal = false"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title">标记开封与效期折算</text>
         <text class="modal-desc">
           批次 #{{ targetBatch.id }} · 原包装效期：{{ targetBatch.expire_date }}
@@ -631,9 +631,9 @@ function confirmDeleteMedicine(): void {
     <view
       v-if="showDiscardModal && targetBatch"
       class="modal-mask xs-mask-in"
-      @click.self="showDiscardModal = false"
+      @click="showDiscardModal = false"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title">
           {{ targetBatch.status === "EXPIRED" ? "过期批次清理" : "废弃批次清理" }}
         </text>

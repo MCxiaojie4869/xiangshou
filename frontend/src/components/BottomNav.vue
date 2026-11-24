@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import SmartIntakeSheet from "@/components/SmartIntakeSheet.vue";
+import IntakeActionSheet from "@/components/IntakeActionSheet.vue";
 import { useRecognizeStore } from "@/stores/recognize";
 
 defineOptions({
@@ -133,7 +133,7 @@ function handleFabClick(): void {
     </view>
   </view>
 
-  <SmartIntakeSheet />
+  <IntakeActionSheet />
 </template>
 
 <style scoped>

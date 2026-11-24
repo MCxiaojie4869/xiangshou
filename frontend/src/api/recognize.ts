@@ -7,7 +7,8 @@ import type {
 } from "@/api/types";
 
 export interface RecognizeBoxPayload {
-  image_base64: string;
+  image_base64?: string;
+  images_base64?: string[];
   filename?: string;
   mock_sample?: string;
 }

@@ -279,6 +279,118 @@ def test_anti_hallucination_date_validation_and_mocked_single_pipeline(
     assert any("防幻觉" in w for w in pipe_json["warnings"])
 
 
+def test_recognize_box_multi_image_pipeline_merge(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch,
+):
+    _seed_test_catalog(db_session, monkeypatch)
+    headers = _register_and_auth(client, username="ai_multi_user")
+
+    monkeypatch.setattr(settings, "AI_RECOGNIZE_MODE", "pipeline")
+    monkeypatch.setattr(settings, "QWEN_API_KEY", "test-qwen-key")
+    monkeypatch.setattr(settings, "DEEPSEEK_API_KEY", "test-ds-key")
+
+    ocr_calls: list[str] = []
+
+    async def fake_qwen_ocr(url: str) -> str:
+        ocr_calls.append(url)
+        if "front" in url:
+            return "芬必得\n布洛芬缓释胶囊\n0.3g×20粒"
+        return "有效期至：2027-08-15\n国药准字H10900089\n6901234560011"
+
+    async def fake_deepseek_json(_msgs: list[dict]) -> dict:
+        return {
+            "name": "布洛芬缓释胶囊",
+            "barcode": "6901234560011",
+            "approval_number": "国药准字H10900089",
+            "category": "感冒解热",
+            "target_group": "成人通用",
+            "unit": "粒",
+            "expire_date": "2027-08-15",
+        }
+
+    monkeypatch.setattr(ai_recognize_module, "_call_qwen_ocr", fake_qwen_ocr)
+    monkeypatch.setattr(ai_recognize_module, "_call_deepseek_json", fake_deepseek_json)
+
+    res = client.post(
+        "/api/recognize/box",
+        headers=headers,
+        json={
+            "images_base64": [
+                "data:image/jpeg;base64,front_img_001",
+                "data:image/jpeg;base64,side_img_002",
+            ]
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert len(ocr_calls) == 2
+    body = res.json()
+    assert body["mode"] == "pipeline"
+    assert "【照片1】" in body["raw_ocr_text"] and "【照片2】" in body["raw_ocr_text"]
+    assert body["fields"]["name"]["value"] == "布洛芬缓释胶囊"
+    assert body["fields"]["name"]["verified_by_catalog"] is True
+    assert body["fields"]["barcode"]["value"] == "6901234560011"
+    assert body["fields"]["expire_date"]["value"] == "2027-08-15"
+    assert body["fields"]["expire_date"]["confidence"] == "medium"
+
+    # Reject >3 images
+    too_many = client.post(
+        "/api/recognize/box",
+        headers=headers,
+        json={
+            "images_base64": [
+                "data:image/jpeg;base64,img_000001",
+                "data:image/jpeg;base64,img_000002",
+                "data:image/jpeg;base64,img_000003",
+                "data:image/jpeg;base64,img_000004",
+            ]
+        },
+    )
+    assert too_many.status_code == 422
+
+
+def test_recognize_box_pipeline_rejects_svg_and_handles_upstream_error(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch,
+):
+    _seed_test_catalog(db_session, monkeypatch)
+    headers = _register_and_auth(client, username="ai_err_guard")
+
+    monkeypatch.setattr(settings, "AI_RECOGNIZE_MODE", "pipeline")
+    monkeypatch.setattr(settings, "QWEN_API_KEY", "test-qwen-key")
+    monkeypatch.setattr(settings, "DEEPSEEK_API_KEY", "test-ds-key")
+
+    svg_res = client.post(
+        "/api/recognize/box",
+        headers=headers,
+        json={"images_base64": ["data:image/svg+xml;charset=utf-8,<svg></svg>"]},
+    )
+    assert svg_res.status_code == 400
+    assert "SVG" in svg_res.json()["detail"]
+
+    class _FailingCompletions:
+        async def create(self, **_kwargs):
+            raise RuntimeError("upstream bad request")
+
+    class _FailingChat:
+        completions = _FailingCompletions()
+
+    class _FailingOpenAI:
+        def __init__(self, **_kwargs):
+            self.chat = _FailingChat()
+
+    monkeypatch.setattr(ai_recognize_module, "AsyncOpenAI", _FailingOpenAI)
+    err_res = client.post(
+        "/api/recognize/box",
+        headers=headers,
+        json={"images_base64": ["data:image/jpeg;base64,/9j/4AAQSkZJRg=="]},
+    )
+    assert err_res.status_code == 502
+    assert "视觉 OCR" in err_res.json()["detail"]
+
+
 def test_scheduler_manual_refresh_updates_stale_batch(client: TestClient, db_session: Session):
     headers = _register_and_auth(client, username="sched_tester")
 

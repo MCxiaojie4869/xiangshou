@@ -42,11 +42,11 @@ async def recognize_box(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> RecognizeBoxResponse:
-    """Recognize medicine box information from a compressed base64 image."""
+    """Recognize medicine box information from 1-3 compressed base64 images."""
     return await recognize_medicine_box(
         db=db,
         family_id=current_user.family_id,
-        image_base64=payload.image_base64,
+        images_base64=payload.resolved_images,
         filename=payload.filename,
         mock_sample=payload.mock_sample,
     )
@@ -79,7 +79,7 @@ async def recognize_box_upload(
     return await recognize_medicine_box(
         db=db,
         family_id=current_user.family_id,
-        image_base64=data_url,
+        images_base64=[data_url],
         filename=file.filename,
         mock_sample=mock_sample,
     )

@@ -8,6 +8,7 @@ export const useRecognizeStore = defineStore("recognize", {
   state: () => ({
     sourceType: null as "photo" | "barcode" | null,
     previewImage: "",
+    previewImages: [] as string[],
     recognizeResult: null as RecognizeBoxResponse | null,
     barcodeResult: null as BarcodeLookupResponse | null,
     // Global UI modal/sheet triggers shared across BottomNav FAB and Home cards
@@ -18,11 +19,27 @@ export const useRecognizeStore = defineStore("recognize", {
   }),
 
   actions: {
-    setPhotoResult(previewImage: string, result: RecognizeBoxResponse): void {
+    setPhotoResult(
+      preview: string | string[],
+      result: RecognizeBoxResponse,
+    ): void {
+      const list = (Array.isArray(preview) ? preview : [preview]).filter(Boolean);
       this.sourceType = "photo";
-      this.previewImage = previewImage;
+      this.previewImages = list;
+      this.previewImage = list[0] || "";
       this.recognizeResult = result;
       this.barcodeResult = null;
+    },
+
+    appendPreviewImage(image: string): void {
+      const cleaned = image.trim();
+      if (!cleaned) return;
+      if (!this.previewImages.includes(cleaned) && this.previewImages.length < 4) {
+        this.previewImages = [...this.previewImages, cleaned];
+      }
+      if (!this.previewImage) {
+        this.previewImage = this.previewImages[0] || cleaned;
+      }
     },
 
     setBarcodeResult(
@@ -31,6 +48,7 @@ export const useRecognizeStore = defineStore("recognize", {
     ): void {
       this.sourceType = "barcode";
       this.previewImage = previewImage;
+      this.previewImages = previewImage ? [previewImage] : [];
       this.barcodeResult = result;
       this.recognizeResult = null;
     },
@@ -76,6 +94,7 @@ export const useRecognizeStore = defineStore("recognize", {
     clear(): void {
       this.sourceType = null;
       this.previewImage = "";
+      this.previewImages = [];
       this.recognizeResult = null;
       this.barcodeResult = null;
     },

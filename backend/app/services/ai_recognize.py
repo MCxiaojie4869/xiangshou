@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date, timedelta
 import json
 import re
@@ -85,6 +86,7 @@ def _extract_ocr_hints(raw_text: str) -> tuple[str | None, str | None, str]:
     approval = approval_match.group(1) if approval_match else None
 
     skip_prefixes = (
+        "【照片",
         "有效期",
         "生产日期",
         "批号",
@@ -187,30 +189,38 @@ async def _call_qwen_ocr(
         if custom_instruction
         else "请提取该药盒照片上所有清晰可见的原始文字内容："
     )
-    resp = await client.chat.completions.create(
-        model=settings.QWEN_VL_MODEL,
-        temperature=0.0,
-        messages=[
-            {
-                "role": "system",
-                "content": sys_prompt,
-            },
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": user_prompt,
-                    },
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": image_data_url},
-                    },
-                ],
-            },
-        ],
-    )
-    return (resp.choices[0].message.content or "").strip()
+    try:
+        resp = await client.chat.completions.create(
+            model=settings.QWEN_VL_MODEL,
+            temperature=0.0,
+            messages=[
+                {
+                    "role": "system",
+                    "content": sys_prompt,
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": user_prompt,
+                        },
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": image_data_url},
+                        },
+                    ],
+                },
+            ],
+        )
+        return (resp.choices[0].message.content or "").strip()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"视觉 OCR 模型调用失败（{type(exc).__name__}），请确认图片格式为 JPG/PNG 或稍后重试",
+        ) from exc
 
 
 async def _call_deepseek_json(messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -219,13 +229,21 @@ async def _call_deepseek_json(messages: list[dict[str, Any]]) -> dict[str, Any]:
         api_key=settings.DEEPSEEK_API_KEY,
         timeout=settings.AI_REQUEST_TIMEOUT,
     )
-    resp = await client.chat.completions.create(
-        model=settings.DEEPSEEK_MODEL,
-        temperature=0.1,
-        messages=messages,
-    )
-    raw = resp.choices[0].message.content or "{}"
-    return _extract_json_object(raw)
+    try:
+        resp = await client.chat.completions.create(
+            model=settings.DEEPSEEK_MODEL,
+            temperature=0.1,
+            messages=messages,
+        )
+        raw = resp.choices[0].message.content or "{}"
+        return _extract_json_object(raw)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"药盒结构化分析模型调用失败（{type(exc).__name__}），请稍后重试",
+        ) from exc
 
 
 def _find_family_medicine(
@@ -423,20 +441,70 @@ def _select_mock_preset(mock_sample: str | None, filename: str | None) -> str:
 async def recognize_medicine_box(
     db: Session,
     family_id: int,
-    image_base64: str,
+    image_base64: str | None = None,
+    images_base64: list[str] | None = None,
     filename: str | None = None,
     mock_sample: str | None = None,
 ) -> RecognizeBoxResponse:
-    """Recognize medicine box attributes via mock, single multimodal, or 3-stage pipeline."""
+    """Recognize medicine box attributes via mock, single multimodal, or multi-image pipeline."""
     mode = settings.AI_RECOGNIZE_MODE.strip().lower()
     if mode not in VALID_MODES:
         mode = "mock"
 
-    image_url = _normalize_image_data_url(image_base64)
+    raw_inputs: list[str] = []
+    if images_base64:
+        raw_inputs.extend(item.strip() for item in images_base64 if item and item.strip())
+    if image_base64 and image_base64.strip():
+        cleaned_single = image_base64.strip()
+        if cleaned_single not in raw_inputs:
+            raw_inputs.append(cleaned_single)
+    if not raw_inputs:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="请至少上传 1 张药盒照片",
+        )
+
+    image_urls = [_normalize_image_data_url(item) for item in raw_inputs[:3]]
 
     if mode == "mock":
-        preset = _select_mock_preset(mock_sample, filename)
         today = date.today()
+        if len(image_urls) >= 2 and not mock_sample:
+            future_date = (today + timedelta(days=360)).isoformat()
+            raw_text = (
+                "【照片1】\n"
+                "芬必得 布洛芬缓释胶囊 0.3g×20粒\n"
+                "OTC\n\n"
+                "【照片2】\n"
+                "国药准字H10900089\n"
+                "6901234560011\n"
+                f"有效期至：{future_date}"
+            )
+            extracted = {
+                "name": "布洛芬缓释胶囊",
+                "barcode": "6901234560011",
+                "approval_number": "国药准字H10900089",
+                "expire_date": future_date,
+                "qty": 1,
+            }
+            candidates = match_catalog_candidates(
+                db,
+                barcode="6901234560011",
+                approval_number="国药准字H10900089",
+                query_name="布洛芬缓释胶囊",
+                top_k=3,
+            )
+            return _build_fields_and_response(
+                db=db,
+                family_id=family_id,
+                mode="mock",
+                stages=["mock_multi_face_ocr", "catalog_fuzzy_match", "anti_hallucination_check"],
+                raw_ocr_text=raw_text,
+                extracted=extracted,
+                candidates=candidates,
+                require_ocr_evidence=True,
+            )
+
+        preset = _select_mock_preset(mock_sample, filename)
         if preset == "blur_expiry":
             raw_text = (
                 "芬必得 布洛芬缓释胶囊 0.3g×20粒\n"
@@ -516,17 +584,28 @@ async def recognize_medicine_box(
             require_ocr_evidence=True,
         )
 
+    if any(u.lower().startswith("data:image/svg+xml") for u in image_urls):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="当前为真实视觉模型模式，不支持 SVG 演示图，请拍照或上传真实药盒照片（JPG/PNG）",
+        )
+
     if mode == "single":
         if not settings.DEEPSEEK_API_KEY.strip():
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="single 模式需要配置 DEEPSEEK_API_KEY，或在 .env 中切换 AI_RECOGNIZE_MODE=mock",
             )
+        content_parts: list[dict[str, Any]] = [
+            {"type": "text", "text": "请综合以下同一药盒的照片并输出结构化 JSON："},
+        ]
+        for u in image_urls:
+            content_parts.append({"type": "image_url", "image_url": {"url": u}})
         messages = [
             {
                 "role": "system",
                 "content": (
-                    "你是药盒识别结构化助手。请只返回严格 JSON："
+                    "你是药盒识别结构化助手。用户可能上传同一药盒的多个面照片，请综合所有照片只返回严格 JSON："
                     '{"name": str|null, "barcode": str|null, "approval_number": str|null, '
                     '"category": str|null, "target_group": "成人通用"|"儿童专用"|"老人慢病", '
                     '"unit": str|null, "expire_date": "YYYY-MM-DD"|null, "raw_text": str}。'
@@ -535,10 +614,7 @@ async def recognize_medicine_box(
             },
             {
                 "role": "user",
-                "content": [
-                    {"type": "text", "text": "请识别该药盒照片并输出结构化 JSON："},
-                    {"type": "image_url", "image_url": {"url": image_url}},
-                ],
+                "content": content_parts,
             },
         ]
         extracted = await _call_deepseek_json(messages)
@@ -568,7 +644,17 @@ async def recognize_medicine_box(
             detail="pipeline 模式需要同时配置 QWEN_API_KEY 与 DEEPSEEK_API_KEY，或在 .env 中切换 AI_RECOGNIZE_MODE=mock",
         )
 
-    raw_ocr_text = await _call_qwen_ocr(image_url)
+    ocr_parts = await asyncio.gather(*[_call_qwen_ocr(u) for u in image_urls])
+    if len(image_urls) == 1:
+        raw_ocr_text = ocr_parts[0]
+    else:
+        merged_parts = [
+            f"【照片{idx + 1}】\n{txt.strip()}"
+            for idx, txt in enumerate(ocr_parts)
+            if txt and txt.strip()
+        ]
+        raw_ocr_text = "\n\n".join(merged_parts) if merged_parts else "\n".join(ocr_parts)
+
     hint_barcode, hint_approval, hint_name = _extract_ocr_hints(raw_ocr_text)
     candidates = match_catalog_candidates(
         db,
@@ -582,8 +668,8 @@ async def recognize_medicine_box(
         {
             "role": "system",
             "content": (
-                "你是医药信息结构化清洗专家。根据 Stage 1 药盒 OCR 原始文本和 Stage 2 本地标准库 Top-3 候选，"
-                "输出严格 JSON："
+                "你是医药信息结构化清洗专家。OCR 文本可能包含同一药盒多个面（正面药名、侧面效期、背面69码/国药准字），"
+                "请结合 Stage 2 本地标准库 Top-3 候选综合各面信息提取完整字段，输出严格 JSON："
                 '{"name": str|null, "barcode": str|null, "approval_number": str|null, '
                 '"category": str|null, "target_group": "成人通用"|"儿童专用"|"老人慢病", '
                 '"unit": str|null, "open_shelf_days": int|null, "expire_date": "YYYY-MM-DD"|null}。'

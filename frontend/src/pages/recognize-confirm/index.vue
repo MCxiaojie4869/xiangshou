@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import { computed, onUnmounted, reactive, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { addBatchApi } from "@/api/batch";
 import { createMedicineApi } from "@/api/medicine";
+import { recognizeBoxApi } from "@/api/recognize";
 import type {
   CatalogCandidateOut,
   ConfidenceLevel,
   TargetGroup,
 } from "@/api/types";
+import AiScanOverlay from "@/components/AiScanOverlay.vue";
 import CandidateSelector from "@/components/CandidateSelector.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import { useRecognizeStore } from "@/stores/recognize";
+import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import {
   OPEN_SHELF_PRESETS,
@@ -22,13 +25,43 @@ import {
   computePreviewEffectiveDate,
   getTodayIso,
 } from "@/utils/format";
+import { compressImageToBase64 } from "@/utils/image";
 
 const userStore = useUserStore();
 const recognizeStore = useRecognizeStore();
+const uiStore = useUiStore();
 
 const ready = ref(false);
 const showRawOcr = ref(false);
 const submitting = ref(false);
+const supplementOcrText = ref("");
+const supplementing = ref(false);
+const supElapsed = ref(0);
+const supStage = ref(0);
+const supPreview = ref("");
+
+let supTimer: ReturnType<typeof setInterval> | null = null;
+let supStage1: ReturnType<typeof setTimeout> | null = null;
+let supStage2: ReturnType<typeof setTimeout> | null = null;
+
+function clearSupplementTimers(): void {
+  if (supTimer) {
+    clearInterval(supTimer);
+    supTimer = null;
+  }
+  if (supStage1) {
+    clearTimeout(supStage1);
+    supStage1 = null;
+  }
+  if (supStage2) {
+    clearTimeout(supStage2);
+    supStage2 = null;
+  }
+}
+
+onUnmounted(() => {
+  clearSupplementTimers();
+});
 
 const selectedCandidateId = ref<number | null>(null);
 const matchedFamilyMedId = ref<number | null>(null);
@@ -98,9 +131,25 @@ const warnings = computed<string[]>(() => {
   return [];
 });
 
-const rawOcrText = computed(
-  () => recognizeStore.recognizeResult?.raw_ocr_text || "",
+const previewPhotos = computed<string[]>(() => {
+  if (recognizeStore.previewImages.length > 0) {
+    return recognizeStore.previewImages;
+  }
+  return recognizeStore.previewImage ? [recognizeStore.previewImage] : [];
+});
+
+const hasMissingKeyFields = computed<boolean>(
+  () =>
+    !form.expireDate.trim() ||
+    !form.barcode.trim() ||
+    !form.approvalNumber.trim(),
 );
+
+const rawOcrText = computed(() => {
+  const base = recognizeStore.recognizeResult?.raw_ocr_text || "";
+  if (!supplementOcrText.value) return base;
+  return base ? `${base}\n\n【补充实拍】\n${supplementOcrText.value}` : supplementOcrText.value;
+});
 
 const sourceBadgeText = computed(() => {
   if (recognizeStore.recognizeResult) {
@@ -153,6 +202,7 @@ const suggestedOpenShelfDays = computed(() => {
 onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
+  uiStore.hydrate();
   ready.value = true;
   hydrateFromStore();
 });
@@ -306,10 +356,128 @@ function toggleOpened(): void {
   }
 }
 
-function previewPhoto(): void {
-  if (!recognizeStore.previewImage) return;
+function previewPhotoAt(idx = 0): void {
+  if (previewPhotos.value.length === 0) return;
   uni.previewImage({
-    urls: [recognizeStore.previewImage],
+    urls: previewPhotos.value,
+    current: previewPhotos.value[idx] || previewPhotos.value[0],
+  });
+}
+
+function startSupplementOverlay(preview: string): void {
+  clearSupplementTimers();
+  supPreview.value = preview;
+  supElapsed.value = 0;
+  supStage.value = 0;
+  supplementing.value = true;
+  supTimer = setInterval(() => {
+    supElapsed.value += 1;
+  }, 1000);
+  supStage1 = setTimeout(() => {
+    if (supplementing.value) supStage.value = 1;
+  }, 1400);
+  supStage2 = setTimeout(() => {
+    if (supplementing.value) supStage.value = 2;
+  }, 3200);
+}
+
+function handleSupplementPhoto(): void {
+  if (supplementing.value) return;
+  uni.chooseImage({
+    count: 1,
+    sizeType: ["compressed", "original"],
+    sourceType: ["album", "camera"],
+    success: async (res) => {
+      const rawPaths = Array.isArray(res.tempFilePaths)
+        ? res.tempFilePaths
+        : res.tempFilePaths
+          ? [res.tempFilePaths]
+          : [];
+      const path = rawPaths[0];
+      if (!path) return;
+      try {
+        const compressed = await compressImageToBase64(path, 1280, 0.8);
+        let previewUrl = compressed;
+        /* #ifndef H5 */
+        previewUrl = path;
+        /* #endif */
+        startSupplementOverlay(previewUrl);
+        const supRes = await recognizeBoxApi({
+          images_base64: [compressed],
+        });
+        const f = supRes.fields;
+        const filled: string[] = [];
+
+        if (!form.expireDate.trim() && f.expire_date.value) {
+          form.expireDate = String(f.expire_date.value);
+          filled.push("包装有效期");
+        }
+        if (!form.barcode.trim() && f.barcode.value) {
+          form.barcode = String(f.barcode.value);
+          fieldMeta.barcode = {
+            confidence: f.barcode.confidence,
+            verifiedByCatalog: f.barcode.verified_by_catalog,
+          };
+          filled.push("69条形码");
+        }
+        if (!form.approvalNumber.trim() && f.approval_number.value) {
+          form.approvalNumber = String(f.approval_number.value);
+          fieldMeta.approvalNumber = {
+            confidence: f.approval_number.confidence,
+            verifiedByCatalog: f.approval_number.verified_by_catalog,
+          };
+          filled.push("国药准字");
+        }
+        if (
+          (!form.name.trim() ||
+            (fieldMeta.name.confidence === "low" &&
+              !fieldMeta.name.verifiedByCatalog)) &&
+          f.name.value
+        ) {
+          form.name = String(f.name.value);
+          fieldMeta.name = {
+            confidence: f.name.confidence,
+            verifiedByCatalog: f.name.verified_by_catalog,
+          };
+          if (f.category.value) form.category = String(f.category.value);
+          if (f.target_group.value) form.targetGroup = f.target_group.value;
+          if (f.unit.value) form.unit = String(f.unit.value);
+          filled.push("药品名称");
+        }
+        if (!form.openShelfDays.trim() && f.open_shelf_days.value) {
+          form.openShelfDays = String(f.open_shelf_days.value);
+          filled.push("开封效期");
+        }
+        if (!matchedFamilyMedId.value && supRes.matched_family_medicine_id) {
+          matchedFamilyMedId.value = supRes.matched_family_medicine_id;
+          matchedFamilyLocation.value = supRes.matched_family_location;
+          appendToExisting.value = true;
+          if (supRes.matched_family_location) {
+            form.location = supRes.matched_family_location;
+          }
+        }
+
+        recognizeStore.appendPreviewImage(previewUrl);
+        if (supRes.raw_ocr_text) {
+          supplementOcrText.value = supplementOcrText.value
+            ? `${supplementOcrText.value}\n${supRes.raw_ocr_text}`
+            : supRes.raw_ocr_text;
+        }
+        uni.showToast({
+          title:
+            filled.length > 0
+              ? `已自动补全：${filled.join("、")}`
+              : "已完成补拍，已同步保存实拍图供对照",
+          icon: "none",
+          duration: 2400,
+        });
+      } catch {
+        // toast handled by request wrapper or catch
+      } finally {
+        clearSupplementTimers();
+        supplementing.value = false;
+      }
+    },
   });
 }
 
@@ -395,7 +563,11 @@ async function handleConfirmSubmit(): Promise<void> {
 </script>
 
 <template>
-  <view v-if="ready" class="confirm-page">
+  <view
+    v-if="ready"
+    class="confirm-page"
+    :class="{ 'is-care-mode': uiStore.careMode }"
+  >
     <EmptyState
       v-if="!hasDraft"
       title="暂无待核对识别记录"
@@ -412,19 +584,52 @@ async function handleConfirmSubmit(): Promise<void> {
           <text class="source-pill">{{ sourceBadgeText }}</text>
         </view>
 
-        <view v-if="recognizeStore.previewImage" class="thumb-box" @click="previewPhoto">
+        <view
+          v-if="previewPhotos.length === 1"
+          class="thumb-box"
+          @click="previewPhotoAt(0)"
+        >
           <image
-            :src="recognizeStore.previewImage"
+            :src="previewPhotos[0]"
             mode="aspectFit"
             class="preview-thumb"
           />
           <text class="thumb-hint">点击放大对照原药盒</text>
         </view>
 
+        <view v-else-if="previewPhotos.length > 1" class="multi-thumb-strip">
+          <view
+            v-for="(src, idx) in previewPhotos"
+            :key="idx"
+            class="multi-thumb-card xs-pressable"
+            @click="previewPhotoAt(idx)"
+          >
+            <image
+              :src="src"
+              mode="aspectFill"
+              class="multi-thumb-img"
+            />
+            <text class="multi-thumb-tag">图 {{ idx + 1 }}</text>
+          </view>
+        </view>
+
         <view v-if="warnings.length > 0" class="warning-box">
           <text v-for="(w, idx) in warnings" :key="idx" class="warning-line">
             • {{ w }}
           </text>
+        </view>
+
+        <view class="supplement-row">
+          <text v-if="hasMissingKeyFields" class="supplement-tip">
+            缺效期或条码？可原地补拍药盒另一面
+          </text>
+          <button
+            class="btn-outline supplement-btn xs-pressable"
+            :disabled="supplementing"
+            @click="handleSupplementPhoto"
+          >
+            + 补拍药盒另一面（补全空缺字段）
+          </button>
         </view>
 
         <view v-if="rawOcrText" class="ocr-wrap">
@@ -716,7 +921,7 @@ async function handleConfirmSubmit(): Promise<void> {
       <!-- 强制人工核对确认提交栏 -->
       <view class="confirm-footer">
         <button
-          class="btn-primary confirm-submit-btn"
+          class="btn-primary confirm-submit-btn xs-pressable"
           :disabled="submitting"
           @click="handleConfirmSubmit"
         >
@@ -724,6 +929,15 @@ async function handleConfirmSubmit(): Promise<void> {
         </button>
       </view>
     </template>
+
+    <AiScanOverlay
+      :visible="supplementing"
+      :preview-image="supPreview"
+      :image-count="1"
+      title="AI 正在补拍识别空缺信息…"
+      :elapsed-seconds="supElapsed"
+      :active-stage="supStage"
+    />
   </view>
 </template>
 
@@ -1122,5 +1336,76 @@ async function handleConfirmSubmit(): Promise<void> {
   height: 44px;
   line-height: 44px;
   font-size: 15px;
+}
+
+.multi-thumb-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.multi-thumb-card {
+  position: relative;
+  height: 94px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border-line);
+  background-color: #F4F9F8;
+  cursor: pointer;
+}
+
+.multi-thumb-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.multi-thumb-tag {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background-color: rgba(17, 24, 22, 0.65);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.supplement-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.supplement-tip {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-warning);
+}
+
+.supplement-btn {
+  width: 100%;
+  height: 38px;
+  line-height: 36px;
+  font-size: 13px;
+}
+
+.is-care-mode .ref-title,
+.is-care-mode .family-hit-title {
+  font-size: 17px;
+}
+
+.is-care-mode .field-label,
+.is-care-mode .warning-line,
+.is-care-mode .supplement-tip,
+.is-care-mode .supplement-btn {
+  font-size: 14px;
+}
+
+.is-care-mode .confirm-submit-btn {
+  height: 48px;
+  line-height: 48px;
+  font-size: 17px;
 }
 </style>

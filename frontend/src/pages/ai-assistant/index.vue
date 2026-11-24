@@ -692,9 +692,9 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
     <view
       v-if="reportModalOpen && cabinetReport"
       class="modal-mask xs-mask-in"
-      @click.self="reportModalOpen = false"
+      @click="reportModalOpen = false"
     >
-      <view class="modal-card xs-pop-in">
+      <view class="modal-card xs-pop-in" @click.stop>
         <view class="res-head">
           <text class="modal-title">药箱 AI 健康体检简报</text>
           <text class="score-pill">{{ cabinetReport.health_score }}%</text>

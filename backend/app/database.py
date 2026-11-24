@@ -80,3 +80,9 @@ def init_db() -> None:
             "patient_name": "VARCHAR(50)",
         },
     )
+    _ensure_missing_columns(
+        "medicines",
+        {
+            "leaflet_summary": "TEXT",
+        },
+    )

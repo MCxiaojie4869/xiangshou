@@ -256,6 +256,18 @@ function goEditMedicine(): void {
   });
 }
 
+function goAiSafety(): void {
+  uni.navigateTo({
+    url: `/pages/ai-assistant/index?tab=safety&medId=${medId.value}`,
+  });
+}
+
+function goAiLeaflet(): void {
+  uni.navigateTo({
+    url: `/pages/ai-assistant/index?tab=leaflet&medId=${medId.value}`,
+  });
+}
+
 function confirmDeleteMedicine(): void {
   if (!detail.value) return;
   uni.showModal({
@@ -354,6 +366,45 @@ function confirmDeleteMedicine(): void {
             删除药品
           </text>
         </view>
+
+        <view class="ai-quick-row">
+          <view class="ai-quick-btn xs-pressable" @click="goAiSafety">
+            <text class="ai-quick-text">AI 用药安全核查</text>
+          </view>
+          <view class="ai-quick-btn xs-pressable" @click="goAiLeaflet">
+            <text class="ai-quick-text">拍说明书提炼</text>
+          </view>
+        </view>
+      </view>
+
+      <!-- AI 说明书白话摘要 -->
+      <view v-if="detail.leaflet_summary" class="card leaflet-card xs-fade-up">
+        <view class="leaflet-head">
+          <view class="leaflet-title-row">
+            <text class="leaflet-badge">AI 提炼</text>
+            <text class="leaflet-title">AI 说明书白话摘要</text>
+          </view>
+          <text class="leaflet-update" @click="goAiLeaflet">重新拍读 ›</text>
+        </view>
+        <view class="leaflet-grid">
+          <view class="leaflet-item">
+            <text class="leaflet-label">治什么</text>
+            <text class="leaflet-val">{{ detail.leaflet_summary.indications }}</text>
+          </view>
+          <view class="leaflet-item">
+            <text class="leaflet-label">怎么吃</text>
+            <text class="leaflet-val">{{ detail.leaflet_summary.dosage }}</text>
+          </view>
+          <view class="leaflet-item leaflet-item-warn">
+            <text class="leaflet-label leaflet-label-warn">谁不能吃 / 注意</text>
+            <text class="leaflet-val">{{ detail.leaflet_summary.contraindications }}</text>
+          </view>
+          <view class="leaflet-item">
+            <text class="leaflet-label">怎么保存</text>
+            <text class="leaflet-val">{{ detail.leaflet_summary.storage }}</text>
+          </view>
+        </view>
+        <MedicalDisclaimer variant="compact" />
       </view>
 
       <!-- 批次列表 -->
@@ -771,6 +822,107 @@ function confirmDeleteMedicine(): void {
 
 .action-sep {
   color: var(--border-line);
+}
+
+.ai-quick-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ai-quick-btn {
+  flex: 1;
+  text-align: center;
+  background-color: #F0FAF7;
+  border: 1px solid #C6E2DA;
+  border-radius: 10px;
+  padding: 8px 6px;
+}
+
+.ai-quick-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary-dark);
+}
+
+.leaflet-card {
+  margin-bottom: 12px;
+  border: 1px solid #C6E2DA;
+  background-color: #FAFCFB;
+}
+
+.leaflet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.leaflet-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.leaflet-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background-color: var(--color-primary);
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+
+.leaflet-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.leaflet-update {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary);
+  cursor: pointer;
+}
+
+.leaflet-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.leaflet-item {
+  background-color: #FFFFFF;
+  border: 1px solid #E2EBE7;
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.leaflet-item-warn {
+  background-color: #FFF8F6;
+  border-color: #F5C6C6;
+}
+
+.leaflet-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.leaflet-label-warn {
+  color: var(--status-urgent);
+}
+
+.leaflet-val {
+  font-size: 13px;
+  color: var(--text-primary);
+  line-height: 1.5;
 }
 
 .section-header {

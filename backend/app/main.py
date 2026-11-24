@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.database import init_db
 from app.routers import (
+    ai,
     auth,
     batches,
     catalog,
@@ -84,6 +85,7 @@ app.include_router(batches.router)
 app.include_router(logs.router)
 app.include_router(catalog.router)
 app.include_router(recognize.router)
+app.include_router(ai.router)
 
 
 @app.get("/health", tags=["Health"])

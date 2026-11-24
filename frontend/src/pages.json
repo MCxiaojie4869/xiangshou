@@ -71,6 +71,12 @@
       "style": {
         "navigationBarTitleText": "系统设置"
       }
+    },
+    {
+      "path": "pages/ai-assistant/index",
+      "style": {
+        "navigationBarTitleText": "AI 药箱助手"
+      }
     }
   ],
   "globalStyle": {

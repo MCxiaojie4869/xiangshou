@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -20,6 +20,7 @@ class Medicine(Base):
     location: Mapped[str] = mapped_column(String(50), nullable=False)
     target_group: Mapped[str] = mapped_column(String(20), default="成人通用", nullable=False)
     min_stock: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    leaflet_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)
 
     family: Mapped["Family"] = relationship(back_populates="medicines")

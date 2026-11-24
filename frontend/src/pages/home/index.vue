@@ -234,6 +234,10 @@ function goRestock(): void {
   uni.reLaunch({ url: "/pages/restock/index" });
 }
 
+function goAiAssistant(tab: "chat" | "safety" | "leaflet" = "chat"): void {
+  uni.navigateTo({ url: `/pages/ai-assistant/index?tab=${tab}` });
+}
+
 function goFamily(): void {
   uni.reLaunch({ url: "/pages/family/index" });
 }
@@ -422,6 +426,38 @@ function goFamily(): void {
             <image src="/static/icons/act-guide.png" class="quick-icon" mode="aspectFit" />
           </view>
           <text class="quick-label">用药科普</text>
+        </view>
+      </view>
+
+      <!-- Tier 4A-2: AI 家庭药箱助手入口卡 -->
+      <view
+        class="ai-entry-card xs-fade-up xs-pressable"
+        style="animation-delay: 115ms"
+        @click="goAiAssistant('chat')"
+      >
+        <view class="ai-entry-head">
+          <view class="ai-entry-title-row">
+            <text class="ai-badge-chip">AI</text>
+            <text class="ai-entry-title">AI 家庭药箱助手</text>
+          </view>
+          <text class="ai-entry-arrow">进入助手 ›</text>
+        </view>
+        <text class="ai-entry-desc">
+          仅基于本药箱在库药品与家人健康档案解答 · 仅供参考
+        </text>
+        <view class="ai-pill-row">
+          <view
+            class="ai-pill ai-pill-primary xs-pressable"
+            @click.stop="goAiAssistant('chat')"
+          >
+            <text class="ai-pill-text-primary">智能问药</text>
+          </view>
+          <view class="ai-pill xs-pressable" @click.stop="goAiAssistant('safety')">
+            <text class="ai-pill-text">联用安全查</text>
+          </view>
+          <view class="ai-pill xs-pressable" @click.stop="goAiAssistant('leaflet')">
+            <text class="ai-pill-text">拍说明书</text>
+          </view>
         </view>
       </view>
 
@@ -972,6 +1008,88 @@ function goFamily(): void {
   font-weight: 700;
   color: var(--color-primary-dark);
   flex-shrink: 0;
+}
+
+.ai-entry-card {
+  background: linear-gradient(135deg, #F0FAF7 0%, #FFFFFF 100%);
+  border: 1px solid #C6E2DA;
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+
+.ai-entry-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.ai-entry-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-badge-chip {
+  font-size: 10px;
+  font-weight: 800;
+  color: #FFFFFF;
+  background-color: var(--color-primary);
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+
+.ai-entry-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.ai-entry-arrow {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+.ai-entry-desc {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  margin-bottom: 10px;
+}
+
+.ai-pill-row {
+  display: flex;
+  gap: 8px;
+}
+
+.ai-pill {
+  flex: 1;
+  text-align: center;
+  background-color: #FFFFFF;
+  border: 1px solid #C6E2DA;
+  border-radius: 10px;
+  padding: 7px 6px;
+}
+
+.ai-pill-primary {
+  background-color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.ai-pill-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary-dark);
+}
+
+.ai-pill-text-primary {
+  font-size: 12px;
+  font-weight: 600;
+  color: #FFFFFF;
 }
 
 .quick-grid {

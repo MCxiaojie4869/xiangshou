@@ -20,8 +20,35 @@ from app.services.catalog_matcher import match_catalog_candidates
 DATE_PATTERN = re.compile(
     r"^\s*(20\d{2})[-./年](\d{1,2})[-./月](\d{1,2})[日号]?\s*$"
 )
-BARCODE_69_PATTERN = re.compile(r"\b(69\d{11})\b")
+BARCODE_69_PATTERN = re.compile(r"(?<!\d)(6\s*9(?:\s*\d){11})(?!\d)")
 APPROVAL_PATTERN = re.compile(r"(国药准字[A-Z]\d{8}|国药准字[A-Z]{2}\d{8})")
+
+DRUG_DOSAGE_SUFFIXES = (
+    "胶囊",
+    "片",
+    "颗粒",
+    "滴眼液",
+    "滴剂",
+    "口服液",
+    "混悬液",
+    "糖浆",
+    "软膏",
+    "乳膏",
+    "喷雾剂",
+    "喷雾",
+    "凝胶",
+    "分散片",
+    "肠溶片",
+    "缓释片",
+    "缓释胶囊",
+    "冲剂",
+    "口服溶液",
+    "洗剂",
+    "滴鼻液",
+    "气雾剂",
+    "药膏",
+    "药水",
+)
 
 VALID_MODES = {"mock", "single", "pipeline"}
 
@@ -52,18 +79,46 @@ def _extract_json_object(text: str) -> dict[str, Any]:
 
 def _extract_ocr_hints(raw_text: str) -> tuple[str | None, str | None, str]:
     barcode_match = BARCODE_69_PATTERN.search(raw_text)
-    barcode = barcode_match.group(1) if barcode_match else None
+    barcode = re.sub(r"\s+", "", barcode_match.group(1)) if barcode_match else None
 
     approval_match = APPROVAL_PATTERN.search(raw_text)
     approval = approval_match.group(1) if approval_match else None
 
+    skip_prefixes = (
+        "有效期",
+        "生产日期",
+        "批号",
+        "批准文号",
+        "69",
+        "国药准字",
+        "OTC",
+        "成份",
+        "成分",
+        "性状",
+        "适应症",
+        "用法用量",
+        "不良反应",
+        "禁忌",
+        "注意事项",
+        "贮藏",
+    )
     candidate_lines = [
         line.strip()
         for line in re.split(r"[\r\n]+", raw_text)
         if len(line.strip()) >= 2
-        and not line.strip().startswith(("有效期", "生产日期", "批号", "69", "国药准字", "OTC"))
+        and not line.strip().startswith(skip_prefixes)
+        and not re.fullmatch(r"[\d\s\-./]+", line.strip())
     ]
-    query_name = candidate_lines[0] if candidate_lines else ""
+    dosage_lines = [
+        line
+        for line in candidate_lines
+        if any(suffix in line for suffix in DRUG_DOSAGE_SUFFIXES)
+    ]
+    if dosage_lines:
+        query_name = dosage_lines[0]
+    else:
+        longer_lines = [line for line in candidate_lines if len(line) >= 4]
+        query_name = longer_lines[0] if longer_lines else (candidate_lines[0] if candidate_lines else "")
     return barcode, approval, query_name
 
 
@@ -113,11 +168,24 @@ def validate_and_normalize_expire_date(
     )
 
 
-async def _call_qwen_ocr(image_data_url: str) -> str:
+async def _call_qwen_ocr(
+    image_data_url: str,
+    custom_instruction: str | None = None,
+) -> str:
     client = AsyncOpenAI(
         base_url=settings.QWEN_BASE_URL,
         api_key=settings.QWEN_API_KEY,
         timeout=settings.AI_REQUEST_TIMEOUT,
+    )
+    sys_prompt = custom_instruction or (
+        "你是专业药盒OCR文字提取助手。请如实逐行抄录药盒图片中可见的所有文字、"
+        "数字和条码（包括药名/通用名/商品名、国药准字、69条形码、有效期至、规格、生产批号）。"
+        "看不清或被反光遮挡的内容请原样跳过，严禁猜测或编造日期。"
+    )
+    user_prompt = (
+        "请准确提取图中医药包装或说明书上所有清晰可见的文字："
+        if custom_instruction
+        else "请提取该药盒照片上所有清晰可见的原始文字内容："
     )
     resp = await client.chat.completions.create(
         model=settings.QWEN_VL_MODEL,
@@ -125,18 +193,14 @@ async def _call_qwen_ocr(image_data_url: str) -> str:
         messages=[
             {
                 "role": "system",
-                "content": (
-                    "你是专业药盒OCR文字提取助手。请如实逐行抄录药盒图片中可见的所有文字、"
-                    "数字和条码（包括药名/通用名/商品名、国药准字、69条形码、有效期至、规格、生产批号）。"
-                    "看不清或被反光遮挡的内容请原样跳过，严禁猜测或编造日期。"
-                ),
+                "content": sys_prompt,
             },
             {
                 "role": "user",
                 "content": [
                     {
                         "type": "text",
-                        "text": "请提取该药盒照片上所有清晰可见的原始文字内容：",
+                        "text": user_prompt,
                     },
                     {
                         "type": "image_url",
@@ -538,15 +602,20 @@ async def recognize_medicine_box(
         },
     ]
     extracted = await _call_deepseek_json(clean_messages)
-    # Re-match if DeepSeek extracted a cleaner drug name / barcode than Stage 1 heuristics
-    if not candidates:
-        candidates = match_catalog_candidates(
+    # Re-match using DeepSeek's cleaned name/barcode/approval if Stage 1 wasn't an exact code/approval hit
+    if not candidates or float(candidates[0]["score"]) < 99.0:
+        refined = match_catalog_candidates(
             db,
-            barcode=extracted.get("barcode"),
-            approval_number=extracted.get("approval_number"),
-            query_name=extracted.get("name"),
+            barcode=extracted.get("barcode") or hint_barcode,
+            approval_number=extracted.get("approval_number") or hint_approval,
+            query_name=extracted.get("name") or hint_name,
             top_k=3,
         )
+        if refined and (
+            not candidates
+            or float(refined[0]["score"]) >= float(candidates[0]["score"])
+        ):
+            candidates = refined
 
     return _build_fields_and_response(
         db=db,

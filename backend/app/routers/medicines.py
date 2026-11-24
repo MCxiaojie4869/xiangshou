@@ -1,4 +1,5 @@
 from datetime import date
+import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -13,6 +14,7 @@ from app.models.user import User
 from app.routers.batches import serialize_batch
 from app.schemas.medicine import (
     DashboardStatsOut,
+    LeafletSummaryOut,
     MedicineCreate,
     MedicineDetailOut,
     MedicineListItem,
@@ -111,6 +113,24 @@ def _summarize_medicine(medicine: Medicine, today: date | None = None) -> dict:
     }
 
 
+def _parse_leaflet_summary(raw: str | None) -> LeafletSummaryOut | None:
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            return LeafletSummaryOut(
+                indications=str(data.get("indications") or ""),
+                dosage=str(data.get("dosage") or ""),
+                contraindications=str(data.get("contraindications") or ""),
+                storage=str(data.get("storage") or ""),
+                updated_at=data.get("updated_at"),
+            )
+    except Exception:
+        pass
+    return None
+
+
 def _to_medicine_detail(medicine: Medicine, today: date | None = None) -> MedicineDetailOut:
     summary = _summarize_medicine(medicine, today=today)
     return MedicineDetailOut(
@@ -129,6 +149,7 @@ def _to_medicine_detail(medicine: Medicine, today: date | None = None) -> Medici
         unit=summary["unit"],
         is_low_stock=summary["is_low_stock"],
         status=summary["status"],
+        leaflet_summary=_parse_leaflet_summary(medicine.leaflet_summary),
         batches=summary["batches_out"],
     )
 

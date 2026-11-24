@@ -111,6 +111,16 @@ class MedicineListItem(BaseModel):
     is_low_stock: bool
 
 
+class LeafletSummaryOut(BaseModel):
+    """Saved plain-Chinese summary distilled from a drug leaflet."""
+
+    indications: str
+    dosage: str
+    contraindications: str
+    storage: str
+    updated_at: str | None = None
+
+
 class MedicineDetailOut(BaseModel):
     """Detailed medicine profile with sorted batch list."""
 
@@ -131,6 +141,7 @@ class MedicineDetailOut(BaseModel):
     unit: str | None
     is_low_stock: bool
     status: str
+    leaflet_summary: LeafletSummaryOut | None = None
     batches: list[BatchOut]
 
 

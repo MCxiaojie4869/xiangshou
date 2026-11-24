@@ -15,12 +15,32 @@ except ImportError:  # pragma: no cover - fallback when rapidfuzz is unavailable
     _rapidfuzz = None
 
 
+_VITAMIN_CODE_RE = re.compile(r"维(?:生素)?([A-Z]\d*)")
+
+
 def normalize_text(value: str | None) -> str:
     """Normalize whitespace and punctuation for catalog matching."""
     if not value:
         return ""
     cleaned = re.sub(r"[\s\-_()（）【】\[\]·.,，。/]+", "", value.strip())
     return cleaned.upper()
+
+
+def _vitamins_conflict(q: str, t: str) -> bool:
+    """Return True when query and candidate refer to incompatible vitamin letters (e.g. E vs D3)."""
+    q_vits = set(_VITAMIN_CODE_RE.findall(q))
+    t_vits = set(_VITAMIN_CODE_RE.findall(t))
+    if not q_vits or not t_vits:
+        return False
+    for a in q_vits:
+        for b in t_vits:
+            if a == b:
+                return False
+            if len(a) == 1 and b.startswith(a) and b[1:].isdigit():
+                return False
+            if len(b) == 1 and a.startswith(b) and a[1:].isdigit():
+                return False
+    return True
 
 
 def _similarity_score(query: str, target: str) -> float:
@@ -30,10 +50,15 @@ def _similarity_score(query: str, target: str) -> float:
         return 0.0
     if q == t:
         return 100.0
+    if _vitamins_conflict(q, t):
+        return 35.0
+    shorter = min(len(q), len(t))
+    longer = max(len(q), len(t))
+    if shorter <= 2:
+        ratio = SequenceMatcher(None, q, t).ratio() * 100.0
+        return round(min(ratio, 72.0), 2)
     if q in t or t in q:
-        shorter = min(len(q), len(t))
-        longer = max(len(q), len(t))
-        if shorter >= 2:
+        if shorter >= 3:
             return round(85.0 + 14.0 * (shorter / longer), 2)
 
     if _rapidfuzz is not None:

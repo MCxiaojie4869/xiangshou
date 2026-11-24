@@ -262,6 +262,14 @@ export interface MedicineListItem {
   is_low_stock: boolean;
 }
 
+export interface LeafletSummaryOut {
+  indications: string;
+  dosage: string;
+  contraindications: string;
+  storage: string;
+  updated_at?: string | null;
+}
+
 export interface MedicineDetailOut {
   id: number;
   family_id: number;
@@ -278,6 +286,7 @@ export interface MedicineDetailOut {
   unit: string | null;
   is_low_stock: boolean;
   status: ExpiryStatus;
+  leaflet_summary?: LeafletSummaryOut | null;
   batches: BatchOut[];
 }
 
@@ -436,4 +445,93 @@ export interface ExpiryRefreshResponse {
   status_summary: Record<string, number>;
   refreshed_at: string;
   next_run_time: string | null;
+}
+
+export interface AiChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AiChatRequest {
+  question: string;
+  patient_profile_id?: number | null;
+  history?: AiChatMessage[];
+}
+
+export interface AiReferencedMedicine {
+  id: number;
+  name: string;
+  category: string;
+  location: string;
+  target_group: string;
+  available_qty: number;
+  unit: string | null;
+  nearest_expire_date: string | null;
+  status: ExpiryStatus | string;
+}
+
+export interface AiChatResponse {
+  answer: string;
+  referenced_medicines: AiReferencedMedicine[];
+  safety_alerts: string[];
+  need_doctor: boolean;
+  mode: string;
+  disclaimer: string;
+}
+
+export interface AiSafetyCheckRequest {
+  medicine_ids: number[];
+  patient_profile_id?: number | null;
+}
+
+export interface AiSafetyFinding {
+  severity: "danger" | "warning" | "info";
+  title: string;
+  detail: string;
+}
+
+export interface AiSafetyCheckResponse {
+  risk_level: "safe" | "caution" | "danger";
+  summary: string;
+  findings: AiSafetyFinding[];
+  checked_medicines: string[];
+  patient_name: string | null;
+  mode: string;
+  disclaimer: string;
+}
+
+export interface AiReadLeafletRequest {
+  image_base64?: string | null;
+  medicine_id?: number | null;
+  medicine_name?: string | null;
+  save_to_medicine?: boolean;
+  mock_sample?: string | null;
+}
+
+export interface AiLeafletStructured {
+  indications: string;
+  dosage: string;
+  contraindications: string;
+  storage: string;
+  updated_at: string;
+}
+
+export interface AiReadLeafletResponse {
+  medicine_name: string;
+  raw_ocr_text: string;
+  summary: AiLeafletStructured;
+  saved_to_medicine: boolean;
+  mode: string;
+  disclaimer: string;
+}
+
+export interface AiCabinetReportResponse {
+  health_score: number;
+  headline: string;
+  highlights: string[];
+  action_items: string[];
+  restock_suggestions: string[];
+  mode: string;
+  disclaimer: string;
+  generated_at: string;
 }

@@ -41,6 +41,9 @@ export function compressImageToBase64(
   /* #endif */
 
   /* #ifndef H5 */
+  if (filePath.startsWith("data:image/")) {
+    return Promise.resolve(filePath);
+  }
   return new Promise<string>((resolve, reject) => {
     const fs = uni.getFileSystemManager();
     const readAsDataUrl = (targetPath: string) => {

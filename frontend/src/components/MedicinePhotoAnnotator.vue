@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, getCurrentInstance, onMounted, onUnmounted, ref, watch } from "vue";
 import type { PhotoAnnotationItem, PhotoPinColor } from "@/api/types";
 
 defineOptions({
@@ -46,6 +46,7 @@ const QUICK_PIN_PRESETS = [
 ];
 
 const stageId = `xs-photo-stage-${Math.random().toString(36).slice(2, 9)}`;
+const vmInstance = getCurrentInstance();
 
 const drafting = ref(false);
 const draftX = ref(50);
@@ -260,6 +261,181 @@ function onStagePointerDown(e: PointerEvent): void {
 }
 /* #endif */
 
+/* #ifndef H5 */
+interface StageRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+interface MpDragState {
+  type: "pin" | "draft";
+  id?: string;
+  startClientX: number;
+  startClientY: number;
+  startX: number;
+  startY: number;
+  moved: boolean;
+}
+
+let mpStageRect: StageRect | null = null;
+let mpActiveDrag: MpDragState | null = null;
+let lastMpTouchClient: { x: number; y: number; at: number } | null = null;
+let lastMpDragEndedAt = 0;
+
+function measureStageRectMp(): Promise<StageRect | null> {
+  return new Promise((resolve) => {
+    const query = uni.createSelectorQuery();
+    const scoped = vmInstance?.proxy ? query.in(vmInstance.proxy) : query;
+    scoped
+      .select(`#${stageId}`)
+      .boundingClientRect((res) => {
+        const rect = Array.isArray(res) ? res[0] : res;
+        if (rect && rect.width && rect.height) {
+          const parsed: StageRect = {
+            left: Number(rect.left || 0),
+            top: Number(rect.top || 0),
+            width: Number(rect.width),
+            height: Number(rect.height),
+          };
+          mpStageRect = parsed;
+          resolve(parsed);
+          return;
+        }
+        resolve(mpStageRect);
+      })
+      .exec();
+  });
+}
+
+function measureViewportScrollTopMp(): Promise<number> {
+  return new Promise((resolve) => {
+    uni
+      .createSelectorQuery()
+      .selectViewport()
+      .scrollOffset((res) => {
+        const info = Array.isArray(res) ? res[0] : res;
+        resolve(Number(info?.scrollTop || 0));
+      })
+      .exec();
+  });
+}
+/* #endif */
+
+function onImageLoad(): void {
+  /* #ifndef H5 */
+  measureStageRectMp();
+  /* #endif */
+}
+
+function onMpStageTouchStart(e: Record<string, any>): void {
+  /* #ifndef H5 */
+  if (!props.editable) return;
+  const touch = e?.touches?.[0] || e?.changedTouches?.[0];
+  const cx = Number(touch?.clientX ?? NaN);
+  const cy = Number(touch?.clientY ?? NaN);
+  if (Number.isFinite(cx) && Number.isFinite(cy)) {
+    lastMpTouchClient = { x: cx, y: cy, at: Date.now() };
+  }
+  measureStageRectMp();
+  /* #endif */
+}
+
+function onMpPinTouchStart(pinId: string, e: Record<string, any>): void {
+  /* #ifndef H5 */
+  if (!props.editable) return;
+  const pin = props.annotations.find((item) => item.id === pinId);
+  const touch = e?.touches?.[0] || e?.changedTouches?.[0];
+  const cx = Number(touch?.clientX ?? NaN);
+  const cy = Number(touch?.clientY ?? NaN);
+  if (!pin || !Number.isFinite(cx) || !Number.isFinite(cy)) return;
+  mpActiveDrag = {
+    type: "pin",
+    id: pin.id,
+    startClientX: cx,
+    startClientY: cy,
+    startX: pin.x,
+    startY: pin.y,
+    moved: false,
+  };
+  draggingPinId.value = pin.id;
+  measureStageRectMp();
+  /* #endif */
+}
+
+function onMpDraftTouchStart(e: Record<string, any>): void {
+  /* #ifndef H5 */
+  if (!props.editable || !drafting.value) return;
+  const touch = e?.touches?.[0] || e?.changedTouches?.[0];
+  const cx = Number(touch?.clientX ?? NaN);
+  const cy = Number(touch?.clientY ?? NaN);
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+  mpActiveDrag = {
+    type: "draft",
+    startClientX: cx,
+    startClientY: cy,
+    startX: draftX.value,
+    startY: draftY.value,
+    moved: false,
+  };
+  draggingDraft.value = true;
+  measureStageRectMp();
+  /* #endif */
+}
+
+function onMpTouchMove(e: Record<string, any>): void {
+  /* #ifndef H5 */
+  if (!mpActiveDrag || !mpStageRect || mpStageRect.width <= 0 || mpStageRect.height <= 0) {
+    return;
+  }
+  const touch = e?.touches?.[0] || e?.changedTouches?.[0];
+  const cx = Number(touch?.clientX ?? NaN);
+  const cy = Number(touch?.clientY ?? NaN);
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+
+  const dxPx = cx - mpActiveDrag.startClientX;
+  const dyPx = cy - mpActiveDrag.startClientY;
+  if (!mpActiveDrag.moved && Math.hypot(dxPx, dyPx) >= 3) {
+    mpActiveDrag.moved = true;
+  }
+  if (!mpActiveDrag.moved) return;
+
+  const nextX = clampCoord(mpActiveDrag.startX + (dxPx / mpStageRect.width) * 100);
+  const nextY = clampCoord(mpActiveDrag.startY + (dyPx / mpStageRect.height) * 100);
+
+  if (mpActiveDrag.type === "draft") {
+    draftX.value = nextX;
+    draftY.value = nextY;
+    return;
+  }
+
+  if (mpActiveDrag.id) {
+    const targetId = mpActiveDrag.id;
+    emit(
+      "update:annotations",
+      props.annotations.map((item) =>
+        item.id === targetId ? { ...item, x: nextX, y: nextY } : item,
+      ),
+    );
+    activePinId.value = targetId;
+  }
+  /* #endif */
+}
+
+function onMpTouchEnd(): void {
+  /* #ifndef H5 */
+  if (!mpActiveDrag) return;
+  const finished = mpActiveDrag;
+  mpActiveDrag = null;
+  draggingPinId.value = "";
+  draggingDraft.value = false;
+  if (finished.moved) {
+    lastMpDragEndedAt = Date.now();
+  }
+  /* #endif */
+}
+
 onMounted(() => {
   /* #ifdef H5 */
   const el = getStageEl();
@@ -267,6 +443,9 @@ onMounted(() => {
     el.addEventListener("pointerdown", onStagePointerDown);
     el.addEventListener("dragstart", preventNativeDrag);
   }
+  /* #endif */
+  /* #ifndef H5 */
+  measureStageRectMp();
   /* #endif */
 });
 
@@ -279,6 +458,9 @@ onUnmounted(() => {
     stageDomEl = null;
   }
   /* #endif */
+  /* #ifndef H5 */
+  mpActiveDrag = null;
+  /* #endif */
 });
 
 watch(
@@ -288,6 +470,11 @@ watch(
       /* #ifdef H5 */
       cancelActiveDrag();
       /* #endif */
+      /* #ifndef H5 */
+      mpActiveDrag = null;
+      draggingPinId.value = "";
+      draggingDraft.value = false;
+      /* #endif */
       drafting.value = false;
       draftLabel.value = "";
       draftScale.value = 1.0;
@@ -295,14 +482,58 @@ watch(
   },
 );
 
-function handleStageClick(_e: Record<string, any>): void {
+async function handleStageClick(e: Record<string, any>): Promise<void> {
   if (!props.editable) {
     activePinId.value = "";
     return;
   }
+  /* #ifdef H5 */
   if (Date.now() - lastPointerActionAt < 450) {
     return;
   }
+  /* #endif */
+  /* #ifndef H5 */
+  if (Date.now() - lastMpDragEndedAt < 400) {
+    return;
+  }
+  if (!drafting.value && props.annotations.length >= 8) {
+    uni.showToast({ title: "每张药盒图最多添加 8 个标记", icon: "none" });
+    return;
+  }
+  const rect = await measureStageRectMp();
+  let clientX = NaN;
+  let clientY = NaN;
+  if (lastMpTouchClient && Date.now() - lastMpTouchClient.at < 600) {
+    clientX = lastMpTouchClient.x;
+    clientY = lastMpTouchClient.y;
+  } else if (
+    Number.isFinite(Number(e?.detail?.x)) &&
+    Number.isFinite(Number(e?.detail?.y))
+  ) {
+    const scrollTop = await measureViewportScrollTopMp();
+    clientX = Number(e.detail.x);
+    clientY = Number(e.detail.y) - scrollTop;
+  }
+  if (!drafting.value) {
+    draftLabel.value = "";
+  }
+  if (
+    rect &&
+    rect.width > 0 &&
+    rect.height > 0 &&
+    Number.isFinite(clientX) &&
+    Number.isFinite(clientY)
+  ) {
+    draftX.value = clampCoord(((clientX - rect.left) / rect.width) * 100);
+    draftY.value = clampCoord(((clientY - rect.top) / rect.height) * 100);
+  } else {
+    draftX.value = 50;
+    draftY.value = 50;
+  }
+  drafting.value = true;
+  return;
+  /* #endif */
+
   if (!drafting.value && props.annotations.length >= 8) {
     uni.showToast({ title: "每张药盒图最多添加 8 个标记", icon: "none" });
     return;
@@ -316,9 +547,16 @@ function handleStageClick(_e: Record<string, any>): void {
 }
 
 function handlePinClick(id: string): void {
+  /* #ifdef H5 */
   if (props.editable && Date.now() - lastPointerActionAt < 450) {
     return;
   }
+  /* #endif */
+  /* #ifndef H5 */
+  if (props.editable && Date.now() - lastMpDragEndedAt < 400) {
+    return;
+  }
+  /* #endif */
   selectPin(id);
 }
 
@@ -419,9 +657,10 @@ function pinToneClass(color: string | undefined): string {
       :id="stageId"
       class="annotator-stage"
       :class="{ 'is-compact': compact, 'is-editable': editable }"
+      @touchstart="onMpStageTouchStart"
       @click="handleStageClick"
     >
-      <image :src="imageUrl" mode="widthFix" class="annotator-img" />
+      <image :src="imageUrl" mode="widthFix" class="annotator-img" @load="onImageLoad" />
 
       <view
         v-if="!editable && showZoom"
@@ -452,6 +691,10 @@ function pinToneClass(color: string | undefined): string {
           top: `${pin.y}%`,
           transform: `translate(-50%, -50%) scale(${normalizePinScale(pin.scale)})`,
         }"
+        @touchstart="onMpPinTouchStart(pin.id, $event)"
+        @touchmove.stop.prevent="onMpTouchMove"
+        @touchend="onMpTouchEnd"
+        @touchcancel="onMpTouchEnd"
         @click.stop="handlePinClick(pin.id)"
       >
         <view class="pin-dot">
@@ -479,6 +722,10 @@ function pinToneClass(color: string | undefined): string {
           top: `${draftY}%`,
           transform: `translate(-50%, -50%) scale(${normalizePinScale(draftScale)})`,
         }"
+        @touchstart="onMpDraftTouchStart"
+        @touchmove.stop.prevent="onMpTouchMove"
+        @touchend="onMpTouchEnd"
+        @touchcancel="onMpTouchEnd"
         @click.stop
       >
         <view class="pin-dot pin-dot-draft">
@@ -558,7 +805,8 @@ function pinToneClass(color: string | undefined): string {
             :step="5"
             activeColor="#0D7A6F"
             backgroundColor="#D6E6E2"
-            block-size="18"
+            :block-size="18"
+            block-color="#0D7A6F"
             @changing="onDraftScaleChange"
             @change="onDraftScaleChange"
           />
@@ -616,7 +864,8 @@ function pinToneClass(color: string | undefined): string {
           :step="5"
           activeColor="#0D7A6F"
           backgroundColor="#D6E6E2"
-          block-size="18"
+          :block-size="18"
+          block-color="#0D7A6F"
           @changing="onActivePinScaleChange"
           @change="onActivePinScaleChange"
         />

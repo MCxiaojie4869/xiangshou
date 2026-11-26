@@ -267,9 +267,7 @@ async function handleConfirmCleanup(): Promise<void> {
 }
 
 .cleanup-list {
-  max-height: 300px;
-  display: flex;
-  flex-direction: column;
+  max-height: 280px;
 }
 
 .cleanup-row {

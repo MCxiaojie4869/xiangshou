@@ -45,9 +45,11 @@ const filteredBuckets = computed<ExpiryTimelineBucket[]>(() => {
   return buckets;
 });
 
-const hasTimelineItems = computed(() =>
-  filteredBuckets.value.some((bucket) => bucket.count > 0),
+const visibleBuckets = computed<ExpiryTimelineBucket[]>(() =>
+  filteredBuckets.value.filter((bucket) => bucket.count > 0),
 );
+
+const hasTimelineItems = computed(() => visibleBuckets.value.length > 0);
 
 onShow(async () => {
   const authed = await userStore.ensureAuth();
@@ -202,46 +204,48 @@ function goBack(): void {
         </view>
 
         <view v-if="hasTimelineItems" class="timeline-list">
-          <template v-for="bucket in filteredBuckets" :key="bucket.key">
-            <view v-if="bucket.count > 0" class="timeline-bucket">
-              <view class="bucket-head">
-                <view class="bucket-dot" :class="`tone-${bucket.tone}`" />
-                <text class="bucket-title">{{ bucket.title }}</text>
-                <text
-                  v-if="bucket.key === 'expired' && bucket.count > 0"
-                  class="bucket-clean-btn xs-pressable"
-                  @click="showCleanupModal = true"
-                >
-                  一键批量清理 ›
-                </text>
-                <text class="bucket-count" :class="`tone-${bucket.tone}`">
-                  {{ bucket.count }} 批
-                </text>
-              </view>
+          <view
+            v-for="bucket in visibleBuckets"
+            :key="bucket.key"
+            class="timeline-bucket"
+          >
+            <view class="bucket-head">
+              <view class="bucket-dot" :class="`tone-${bucket.tone}`" />
+              <text class="bucket-title">{{ bucket.title }}</text>
+              <text
+                v-if="bucket.key === 'expired' && bucket.count > 0"
+                class="bucket-clean-btn xs-pressable"
+                @click="showCleanupModal = true"
+              >
+                一键批量清理 ›
+              </text>
+              <text class="bucket-count" :class="`tone-${bucket.tone}`">
+                {{ bucket.count }} 批
+              </text>
+            </view>
 
-              <view class="bucket-items">
-                <view
-                  v-for="item in bucket.items"
-                  :key="item.batch_id"
-                  class="timeline-item xs-pressable"
-                  @click="goDetail(item.med_id)"
-                >
-                  <view class="tl-item-main">
-                    <view class="tl-item-top">
-                      <text class="tl-med-name">{{ item.medicine_name }}</text>
-                      <text v-if="item.is_opened" class="tl-opened-tag">已开封折算</text>
-                    </view>
-                    <text class="tl-item-sub">
-                      {{ item.location }} · 余 {{ formatQty(item.qty) }} {{ item.unit }} · 有效至 {{ item.effective_expire_date }}
-                    </text>
+            <view class="bucket-items">
+              <view
+                v-for="item in bucket.items"
+                :key="item.batch_id"
+                class="timeline-item xs-pressable"
+                @click="goDetail(item.med_id)"
+              >
+                <view class="tl-item-main">
+                  <view class="tl-item-top">
+                    <text class="tl-med-name">{{ item.medicine_name }}</text>
+                    <text v-if="item.is_opened" class="tl-opened-tag">已开封折算</text>
                   </view>
-                  <text class="tl-days-pill" :class="`tone-${bucket.tone}`">
-                    {{ formatItemDays(item.remaining_days) }}
+                  <text class="tl-item-sub">
+                    {{ item.location }} · 余 {{ formatQty(item.qty) }} {{ item.unit }} · 有效至 {{ item.effective_expire_date }}
                   </text>
                 </view>
+                <text class="tl-days-pill" :class="`tone-${bucket.tone}`">
+                  {{ formatItemDays(item.remaining_days) }}
+                </text>
               </view>
             </view>
-          </template>
+          </view>
         </view>
         <text v-else class="empty-tip">
           当前筛选窗口内暂无过期或临期批次，药箱效期状态很安全 ✓

@@ -301,6 +301,7 @@ function handlePreviewPhoto(): void {
   max-width: 440px;
   max-height: 88vh;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   background-color: #FFFFFF;
   border-radius: 16px;
   padding: 16px;

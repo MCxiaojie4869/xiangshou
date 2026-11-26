@@ -85,6 +85,12 @@ function canEditProfile(item: HealthProfileOut): boolean {
   return userStore.isAdmin;
 }
 
+function openEmergencyCard(profileId: number): void {
+  uni.navigateTo({
+    url: `/pages/emergency-card/index?profileId=${profileId}`,
+  });
+}
+
 function openCreateModal(): void {
   editingId.value = null;
   editingIsManaged.value = true;
@@ -257,7 +263,7 @@ function goBackHub(): void {
           <view class="op-row">
             <text
               class="op-btn op-er"
-              @click="uni.navigateTo({ url: `/pages/emergency-card/index?profileId=${item.id}` })"
+              @click="openEmergencyCard(item.id)"
             >
               急救卡
             </text>

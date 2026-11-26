@@ -4,10 +4,14 @@ import { onShow } from "@dcloudio/uni-app";
 import { lookupBarcodeApi } from "@/api/catalog";
 import { listMedicinesApi } from "@/api/medicine";
 import { checkinPlanApi, getTodayPlansApi } from "@/api/plans";
+import { resolveMediaUrl } from "@/api/request";
 import type { MedicineListItem, MedicationPlanOut, TodayPlansSummaryOut } from "@/api/types";
+import BatchCleanupModal from "@/components/BatchCleanupModal.vue";
 import BottomNav from "@/components/BottomNav.vue";
 import EmptyState from "@/components/EmptyState.vue";
+import LocationPhotoModal from "@/components/LocationPhotoModal.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
+import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
 import OnboardingGuideCard from "@/components/OnboardingGuideCard.vue";
 import SafetyGuideModal from "@/components/SafetyGuideModal.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
@@ -28,6 +32,9 @@ const currentSlide = ref(0);
 const noticeSourceMedicines = ref<MedicineListItem[]>([]);
 const todayPlansSummary = ref<TodayPlansSummaryOut | null>(null);
 const checkingPlanId = ref<number | null>(null);
+const confirmCheckinPlan = ref<MedicationPlanOut | null>(null);
+const showCleanupModal = ref(false);
+const showLocationModal = ref(false);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
 const displayHomePlans = computed<MedicationPlanOut[]>(() =>
@@ -230,15 +237,7 @@ function onSwiperChange(e: { detail: { current: number } }): void {
 }
 
 function handleHealthBannerTap(): void {
-  const dash = medicineStore.dashboard;
-  if (dash && dash.expired_count > 0) {
-    medicineStore.statusFilter = "EXPIRED";
-  } else if (dash && dash.urgent_count > 0) {
-    medicineStore.statusFilter = "URGENT";
-  } else {
-    medicineStore.resetFilters();
-  }
-  medicineStore.fetchMedicines();
+  goAnalytics();
 }
 
 function handleScanQuickAction(): void {
@@ -299,6 +298,27 @@ function goPlans(): void {
   uni.navigateTo({ url: "/pages/plans/index" });
 }
 
+function goEmergencyCard(): void {
+  uni.navigateTo({ url: "/pages/emergency-card/index" });
+}
+
+function goAnalytics(): void {
+  uni.navigateTo({ url: "/pages/analytics/index" });
+}
+
+async function handleBatchCleaned(): Promise<void> {
+  try {
+    await Promise.all([medicineStore.refreshHome(), loadTodayPlans()]);
+    if (!medicineStore.hasActiveFilters) {
+      noticeSourceMedicines.value = medicineStore.medicines;
+    } else {
+      noticeSourceMedicines.value = await listMedicinesApi({});
+    }
+  } catch {
+    // error toast handled by request wrapper
+  }
+}
+
 function handleToggleCareMode(): void {
   uiStore.toggleCareMode();
   uni.showToast({
@@ -323,8 +343,7 @@ async function submitHomePlanCheckin(
   }
 }
 
-function handleHomePlanCheckin(plan: MedicationPlanOut): void {
-  if (!plan.is_active || plan.checked_in_today || !plan.can_checkin) return;
+function proceedHomePlanCheckin(plan: MedicationPlanOut): void {
   if (plan.medicine_available_qty + 1e-9 < plan.dose_amount) {
     uni.showModal({
       title: "在库余量不足",
@@ -339,6 +358,23 @@ function handleHomePlanCheckin(plan: MedicationPlanOut): void {
     return;
   }
   submitHomePlanCheckin(plan, true);
+}
+
+function handleHomePlanCheckin(plan: MedicationPlanOut): void {
+  if (!plan.is_active || plan.checked_in_today || !plan.can_checkin) return;
+  if (plan.medicine_image_url) {
+    confirmCheckinPlan.value = plan;
+    return;
+  }
+  proceedHomePlanCheckin(plan);
+}
+
+function confirmCheckinWithPhoto(): void {
+  const plan = confirmCheckinPlan.value;
+  confirmCheckinPlan.value = null;
+  if (plan) {
+    proceedHomePlanCheckin(plan);
+  }
 }
 
 function carePlanBtnText(plan: MedicationPlanOut): string {
@@ -450,6 +486,21 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
         </view>
       </view>
 
+      <!-- 长辈就医速览急救卡快捷入口 -->
+      <view
+        class="care-er-card xs-fade-up xs-pressable"
+        @click="goEmergencyCard"
+      >
+        <view class="care-er-left">
+          <text class="care-er-badge">急诊必备</text>
+          <view class="care-er-text-col">
+            <text class="care-er-title">打开就医速览急救卡</text>
+            <text class="care-er-sub">大字展示过敏史、慢病与近 7 天实际服药记录</text>
+          </view>
+        </view>
+        <text class="care-er-arrow">出示 ›</text>
+      </view>
+
       <!-- 今日用药大字提醒卡 -->
       <view
         v-if="careHomePlans.length > 0"
@@ -535,13 +586,45 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
           :class="`accent-${med.status.toLowerCase()}`"
           @click="goDetail(med)"
         >
-          <view class="med-top">
-            <text class="care-med-name">{{ med.name }}</text>
-            <StatusBadge :status="med.status" />
+          <view class="care-med-top-row">
+            <view v-if="med.image_url" class="care-med-thumb-wrap">
+              <image
+                :src="resolveMediaUrl(med.image_url)"
+                mode="aspectFill"
+                class="care-med-thumb"
+              />
+              <text
+                v-if="(med.photo_annotations?.length ?? 0) > 0"
+                class="thumb-pin-badge"
+              >
+                📌{{ med.photo_annotations?.length }}
+              </text>
+            </view>
+            <view class="care-med-title-col">
+              <view class="med-top">
+                <text class="care-med-name">{{ med.name }}</text>
+                <StatusBadge :status="med.status" />
+              </view>
+              <text class="care-med-meta">
+                放在：{{ med.location }} · 适用：{{ med.target_group }}
+              </text>
+            </view>
           </view>
-          <text class="care-med-meta">
-            放在：{{ med.location }} · 适用：{{ med.target_group }}
-          </text>
+
+          <view
+            v-if="(med.photo_annotations?.length ?? 0) > 0"
+            class="med-pin-row"
+          >
+            <text
+              v-for="pin in (med.photo_annotations || []).slice(0, 2)"
+              :key="pin.id"
+              class="med-pin-chip"
+              :class="`pin-tone-${pin.color || 'red'}`"
+            >
+              📌 {{ pin.label }}
+            </text>
+          </view>
+
           <view class="care-med-foot">
             <text class="care-med-qty">
               还有 {{ formatQty(med.available_qty) }} {{ med.unit || "" }}
@@ -587,7 +670,7 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
                   <view class="score-bar-fill" :style="{ width: `${healthScore}%` }" />
                 </view>
                 <text class="banner-sub">{{ healthHeadline }}</text>
-                <text class="banner-cta cta-on-dark">立即巡检 →</text>
+                <text class="banner-cta cta-on-dark">查看健康报表 →</text>
               </view>
             </view>
           </swiper-item>
@@ -709,6 +792,24 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
             <image src="/static/icons/act-guide.png" class="quick-icon" mode="aspectFit" />
           </view>
           <text class="quick-label">用药科普</text>
+        </view>
+      </view>
+
+      <!-- Tier 4A-1: 急救卡与健康报表双快捷入口 -->
+      <view class="innovation-strip xs-fade-up" style="animation-delay: 102ms">
+        <view
+          class="innovation-chip innovation-chip-er xs-pressable"
+          @click="goEmergencyCard"
+        >
+          <text class="innovation-chip-badge is-er">急救速览</text>
+          <text class="innovation-chip-title">就医速览急救卡 ›</text>
+        </view>
+        <view
+          class="innovation-chip innovation-chip-report xs-pressable"
+          @click="goAnalytics"
+        >
+          <text class="innovation-chip-badge is-report">数据洞察</text>
+          <text class="innovation-chip-title">效期轴与报表 ›</text>
         </view>
       </view>
 
@@ -852,6 +953,18 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
         </view>
       </view>
 
+      <!-- 一键批量过期清理快捷条 -->
+      <view
+        v-if="(medicineStore.dashboard?.expired_count ?? 0) > 0"
+        class="expired-cleanup-bar xs-fade-up xs-pressable"
+        @click="showCleanupModal = true"
+      >
+        <text class="expired-cleanup-text">
+          ⚠ 当前有 {{ medicineStore.dashboard?.expired_count }} 批已过期药品待清理
+        </text>
+        <text class="expired-cleanup-btn">一键批量清理 ›</text>
+      </view>
+
       <!-- Tier 5: 搜索栏 + 多维筛选 + 药品卡片列表 -->
       <view class="search-bar xs-fade-up" style="animation-delay: 160ms">
         <image src="/static/icons/act-search.png" class="search-icon" mode="aspectFit" />
@@ -925,6 +1038,13 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
             </view>
           </picker>
 
+          <view
+            class="loc-scene-pill xs-pressable"
+            @click="showLocationModal = true"
+          >
+            <text class="loc-scene-text">📍 位置实景</text>
+          </view>
+
           <text
             v-if="medicineStore.hasActiveFilters"
             class="reset-link"
@@ -967,7 +1087,20 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
         >
           <view class="med-top">
             <view class="med-title-group">
-              <view class="cat-icon-box">
+              <view v-if="med.image_url" class="med-thumb-box">
+                <image
+                  :src="resolveMediaUrl(med.image_url)"
+                  class="med-thumb-img"
+                  mode="aspectFill"
+                />
+                <text
+                  v-if="(med.photo_annotations?.length ?? 0) > 0"
+                  class="thumb-pin-badge"
+                >
+                  📌{{ med.photo_annotations?.length }}
+                </text>
+              </view>
+              <view v-else class="cat-icon-box">
                 <image
                   :src="getCategoryIcon(med.category)"
                   class="cat-icon"
@@ -984,6 +1117,20 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
             <text class="meta-tag">{{ med.location }}</text>
             <text class="meta-tag">{{ med.target_group }}</text>
             <text v-if="med.is_low_stock" class="low-stock-tag">需补货</text>
+          </view>
+
+          <view
+            v-if="(med.photo_annotations?.length ?? 0) > 0"
+            class="med-pin-row"
+          >
+            <text
+              v-for="pin in (med.photo_annotations || []).slice(0, 2)"
+              :key="pin.id"
+              class="med-pin-chip"
+              :class="`pin-tone-${pin.color || 'red'}`"
+            >
+              📌 {{ pin.label }}
+            </text>
           </view>
 
           <view class="med-bottom">
@@ -1022,7 +1169,55 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
       <MedicalDisclaimer variant="compact" />
     </view>
 
+    <!-- 打卡前实物对照确认弹窗 -->
+    <view
+      v-if="confirmCheckinPlan"
+      class="modal-mask checkin-modal-mask xs-mask-in"
+      @click="confirmCheckinPlan = null"
+    >
+      <view class="modal-card checkin-modal-card xs-pop-in" @click.stop>
+        <text class="checkin-modal-title">取药实物对照确认</text>
+        <text class="checkin-modal-meta">
+          {{ confirmCheckinPlan.medicine_name }} · 每次 {{ formatQty(confirmCheckinPlan.dose_amount) }} {{ confirmCheckinPlan.dose_unit }} · {{ confirmCheckinPlan.medicine_location }}
+        </text>
+        <MedicinePhotoAnnotator
+          v-if="confirmCheckinPlan.medicine_image_url"
+          :image-url="resolveMediaUrl(confirmCheckinPlan.medicine_image_url)"
+          :annotations="confirmCheckinPlan.medicine_photo_annotations || []"
+          :compact="true"
+          :show-zoom="false"
+        />
+        <view class="checkin-modal-actions">
+          <button
+            class="btn-outline checkin-modal-btn"
+            @click="confirmCheckinPlan = null"
+          >
+            取消
+          </button>
+          <button
+            class="btn-primary checkin-modal-btn xs-pressable"
+            @click="confirmCheckinWithPhoto"
+          >
+            确认是这盒药，完成打卡
+          </button>
+        </view>
+      </view>
+    </view>
+
     <SafetyGuideModal />
+
+    <BatchCleanupModal
+      :visible="showCleanupModal"
+      @close="showCleanupModal = false"
+      @cleaned="handleBatchCleaned"
+    />
+
+    <LocationPhotoModal
+      :visible="showLocationModal"
+      :locations="medicineStore.dashboard?.locations || []"
+      :initial-location="medicineStore.location"
+      @close="showLocationModal = false"
+    />
 
     <BottomNav
       active="home"
@@ -1487,6 +1682,114 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
   margin-bottom: 10px;
 }
 
+.innovation-strip {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.innovation-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-radius: 12px;
+  padding: 9px 10px;
+  cursor: pointer;
+}
+
+.innovation-chip-er {
+  background-color: #FEF2F2;
+  border: 1px solid #FECACA;
+}
+
+.innovation-chip-report {
+  background-color: #EDF7F5;
+  border: 1px solid #B7DCD4;
+}
+
+.innovation-chip-badge {
+  font-size: 10px;
+  font-weight: 800;
+  color: #FFFFFF;
+  padding: 2px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.innovation-chip-badge.is-er {
+  background-color: #C62828;
+}
+
+.innovation-chip-badge.is-report {
+  background-color: var(--color-primary);
+}
+
+.innovation-chip-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  flex: 1;
+  text-align: right;
+}
+
+.care-er-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background-color: #FEF2F2;
+  border: 1.5px solid #FCA5A5;
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  cursor: pointer;
+}
+
+.care-er-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.care-er-badge {
+  font-size: 11px;
+  font-weight: 800;
+  color: #FFFFFF;
+  background-color: #C62828;
+  padding: 4px 8px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.care-er-text-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.care-er-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: #991B1B;
+}
+
+.care-er-sub {
+  font-size: 12px;
+  color: #B91C1C;
+}
+
+.care-er-arrow {
+  font-size: 14px;
+  font-weight: 800;
+  color: #C62828;
+  flex-shrink: 0;
+}
+
 .quick-item {
   display: flex;
   flex-direction: column;
@@ -1599,6 +1902,35 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
   color: var(--text-secondary);
 }
 
+.expired-cleanup-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background-color: #FEF2F2;
+  border: 1px solid #FECACA;
+  border-radius: 10px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+.expired-cleanup-text {
+  font-size: 12px;
+  font-weight: 700;
+  color: #B91C1C;
+}
+
+.expired-cleanup-btn {
+  font-size: 11px;
+  font-weight: 800;
+  color: #FFFFFF;
+  background-color: #C62828;
+  padding: 3px 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
 .search-bar {
   display: flex;
   align-items: center;
@@ -1687,6 +2019,20 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
   border: 1px solid var(--border-line);
   border-radius: 8px;
   padding: 5px 10px;
+}
+
+.loc-scene-pill {
+  background-color: #EDF7F5;
+  border: 1px solid #B7DCD4;
+  border-radius: 8px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+.loc-scene-text {
+  font-size: 12px;
+  color: var(--color-primary-dark);
+  font-weight: 700;
 }
 
 .picker-text {
@@ -2257,5 +2603,153 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
   font-size: 15px;
   font-weight: 600;
   color: var(--text-secondary);
+}
+
+.med-thumb-box {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #C8DDD7;
+  background-color: #F2F7F5;
+  flex-shrink: 0;
+}
+
+.med-thumb-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.thumb-pin-badge {
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background-color: rgba(198, 40, 40, 0.9);
+  padding: 1px 4px;
+  border-radius: 999px;
+  line-height: 1.2;
+}
+
+.med-pin-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.med-pin-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.pin-tone-red {
+  background-color: #FDECEC;
+  border-color: #F5B8B8;
+  color: #B71C1C;
+}
+
+.pin-tone-amber {
+  background-color: #FEF3C7;
+  border-color: #F6D57A;
+  color: #B45309;
+}
+
+.pin-tone-teal {
+  background-color: #E6F5F3;
+  border-color: #A9D9D1;
+  color: #0A4D46;
+}
+
+.pin-tone-blue {
+  background-color: #EBF2FE;
+  border-color: #B8D0FA;
+  color: #1E40AF;
+}
+
+.care-med-top-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.care-med-thumb-wrap {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1.5px solid #B7DCD4;
+  background-color: #F2F7F5;
+  flex-shrink: 0;
+}
+
+.care-med-thumb {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.care-med-title-col {
+  flex: 1;
+  min-width: 0;
+}
+
+.checkin-modal-mask {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1150;
+  background-color: rgba(17, 24, 22, 0.58);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.checkin-modal-card {
+  width: 100%;
+  max-width: 420px;
+  max-height: 88vh;
+  overflow-y: auto;
+  background-color: #FFFFFF;
+  border-radius: 14px;
+  padding: 16px;
+  box-shadow: 0 12px 32px rgba(17, 24, 22, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.checkin-modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.checkin-modal-meta {
+  font-size: 13px;
+  color: var(--color-primary-dark);
+  font-weight: 600;
+}
+
+.checkin-modal-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.checkin-modal-btn {
+  flex: 1;
 }
 </style>

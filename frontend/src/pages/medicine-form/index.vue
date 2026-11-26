@@ -6,8 +6,11 @@ import {
   createMedicineApi,
   getMedicineDetailApi,
   updateMedicineApi,
+  uploadMedicinePhotoApi,
 } from "@/api/medicine";
-import type { MedicineDetailOut, TargetGroup } from "@/api/types";
+import { resolveMediaUrl } from "@/api/request";
+import type { MedicineDetailOut, PhotoAnnotationItem, TargetGroup } from "@/api/types";
+import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
 import { useUserStore } from "@/stores/user";
 import {
   OPEN_SHELF_PRESETS,
@@ -19,6 +22,7 @@ import {
   computePreviewEffectiveDate,
   getTodayIso,
 } from "@/utils/format";
+import { compressImageToBase64 } from "@/utils/image";
 
 const userStore = useUserStore();
 
@@ -30,6 +34,12 @@ const ready = ref(false);
 const loadedMed = ref<MedicineDetailOut | null>(null);
 const prefilled = ref(false);
 const submitting = ref(false);
+
+const photoPreview = ref("");
+const pendingPhotoBase64 = ref("");
+const savedImageUrl = ref<string | null>(null);
+const photoCleared = ref(false);
+const photoAnnotations = ref<PhotoAnnotationItem[]>([]);
 
 const medForm = reactive({
   name: "",
@@ -101,6 +111,11 @@ onShow(async () => {
         medForm.minStock = String(detail.min_stock);
         medForm.barcode = detail.barcode || "";
         medForm.approvalNumber = detail.approval_number || "";
+        savedImageUrl.value = detail.image_url || null;
+        photoPreview.value = resolveMediaUrl(detail.image_url);
+        photoAnnotations.value = (detail.photo_annotations || []).map((p) => ({ ...p }));
+        pendingPhotoBase64.value = "";
+        photoCleared.value = false;
       } else if (mode.value === "batch" && detail.unit) {
         batchForm.unit = detail.unit;
       }
@@ -120,6 +135,42 @@ function onOpenedDateChange(e: { detail: { value: string } }): void {
 
 function toggleOpened(): void {
   batchForm.isOpened = !batchForm.isOpened;
+}
+
+function chooseMedicinePhoto(): void {
+  uni.chooseImage({
+    count: 1,
+    sizeType: ["compressed", "original"],
+    sourceType: ["album", "camera"],
+    success: async (res) => {
+      const rawPaths = Array.isArray(res.tempFilePaths)
+        ? res.tempFilePaths
+        : res.tempFilePaths
+          ? [res.tempFilePaths]
+          : [];
+      const path = rawPaths[0];
+      if (!path) return;
+      try {
+        const compressed = await compressImageToBase64(path, 800, 0.78);
+        pendingPhotoBase64.value = compressed;
+        photoPreview.value = compressed;
+        photoCleared.value = false;
+      } catch (err) {
+        uni.showToast({
+          title: err instanceof Error ? err.message : "图片处理失败",
+          icon: "none",
+        });
+      }
+    },
+  });
+}
+
+function clearMedicinePhoto(): void {
+  photoPreview.value = "";
+  pendingPhotoBase64.value = "";
+  savedImageUrl.value = null;
+  photoAnnotations.value = [];
+  photoCleared.value = true;
 }
 
 function validateBatchFields(): boolean {
@@ -207,6 +258,15 @@ async function handleSubmit(): Promise<void> {
 
   submitting.value = true;
   try {
+    let finalImageUrl = savedImageUrl.value;
+    if (pendingPhotoBase64.value) {
+      const upRes = await uploadMedicinePhotoApi(pendingPhotoBase64.value);
+      finalImageUrl = upRes.image_url;
+    } else if (photoCleared.value) {
+      finalImageUrl = null;
+    }
+    const finalAnnotations = finalImageUrl ? photoAnnotations.value : [];
+
     if (mode.value === "edit") {
       await updateMedicineApi(medId.value, {
         name: medForm.name.trim(),
@@ -216,6 +276,8 @@ async function handleSubmit(): Promise<void> {
         min_stock: minStock,
         barcode: medForm.barcode.trim() || null,
         approval_number: medForm.approvalNumber.trim() || null,
+        image_url: finalImageUrl,
+        photo_annotations: finalAnnotations,
       });
       uni.showToast({ title: "档案已更新", icon: "success" });
       setTimeout(() => {
@@ -236,6 +298,8 @@ async function handleSubmit(): Promise<void> {
         min_stock: minStock,
         barcode: medForm.barcode.trim() || null,
         approval_number: medForm.approvalNumber.trim() || null,
+        image_url: finalImageUrl,
+        photo_annotations: finalAnnotations,
         initial_batch: includeInitialBatch.value ? buildBatchPayload() : null,
       });
       uni.showToast({ title: "药品录入成功", icon: "success" });
@@ -262,6 +326,36 @@ async function handleSubmit(): Promise<void> {
       <text class="target-meta">
         {{ loadedMed.category }} · {{ loadedMed.location }} · 当前可用 {{ loadedMed.available_qty }} {{ loadedMed.unit || "" }}
       </text>
+    </view>
+
+    <!-- 药品实物照片与图上标记（选填） -->
+    <view v-if="mode !== 'batch'" class="card form-card">
+      <view class="batch-header">
+        <text class="section-title">药品实物照片与图上标记（选填）</text>
+        <view v-if="photoPreview" class="photo-ops-row">
+          <text class="toggle-link" @click="chooseMedicinePhoto">更换照片</text>
+          <text class="photo-clear-link" @click="clearMedicinePhoto">清除</text>
+        </view>
+      </view>
+
+      <view v-if="photoPreview" class="photo-annotator-box">
+        <MedicinePhotoAnnotator
+          :image-url="photoPreview"
+          :annotations="photoAnnotations"
+          :editable="true"
+          :show-zoom="false"
+          @update:annotations="photoAnnotations = $event"
+        />
+      </view>
+      <view
+        v-else
+        class="photo-upload-box xs-pressable"
+        @click="chooseMedicinePhoto"
+      >
+        <text class="photo-upload-plus">+</text>
+        <text class="photo-upload-title">拍照 / 上传药品实物照</text>
+        <text class="photo-upload-sub">可将药盒手写标记拍进去，也支持在图上落点标注</text>
+      </view>
     </view>
 
     <!-- 药品主档表单 -->
@@ -700,5 +794,52 @@ async function handleSubmit(): Promise<void> {
 .submit-btn {
   width: 100%;
   margin-top: 4px;
+}
+
+.photo-ops-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.photo-clear-link {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-urgent);
+}
+
+.photo-annotator-box {
+  margin-top: 2px;
+}
+
+.photo-upload-box {
+  border: 1.5px dashed #8EC2B9;
+  border-radius: 12px;
+  background-color: #F4FAF8;
+  padding: 18px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.photo-upload-plus {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--color-primary);
+  line-height: 1;
+}
+
+.photo-upload-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.photo-upload-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-align: center;
 }
 </style>

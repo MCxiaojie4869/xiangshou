@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -8,17 +8,28 @@ from sqlalchemy.orm import Session, selectinload
 from app.database import get_db
 from app.models.batch import Batch
 from app.models.health_profile import HealthProfile
+from app.models.medication_plan import MedicationCheckin, MedicationPlan
 from app.models.medicine import Medicine
 from app.models.usage_log import UsageLog
 from app.models.user import User
-from app.routers.batches import serialize_batch
+from app.routers.batches import get_family_warning_days, serialize_batch
 from app.schemas.medicine import (
+    CabinetAnalyticsOut,
+    CategoryStatItem,
+    DailyAdherenceItem,
     DashboardStatsOut,
+    ExpiryTimelineBucket,
+    ExpiryTimelineItem,
     LeafletSummaryOut,
+    LocationStatItem,
     MedicineCreate,
     MedicineDetailOut,
     MedicineListItem,
+    MedicinePhotoUpdateRequest,
+    MedicinePhotoUploadRequest,
+    MedicinePhotoUploadResponse,
     MedicineUpdate,
+    PhotoAnnotationItem,
     RestockItemOut,
     TakeMedicineRequest,
     TakeMedicineResponse,
@@ -35,13 +46,26 @@ from app.services.expiry_engine import (
     refresh_batches_status,
 )
 from app.services.fefo_service import execute_fefo_take
+from app.services.media_storage import (
+    delete_medicine_image_file,
+    save_medicine_image_base64,
+)
 
 router = APIRouter(prefix="/api/medicines", tags=["Medicines"])
 
 QTY_EPSILON = 1e-9
 
 
-def _load_family_medicines(db: Session, family_id: int) -> list[Medicine]:
+def _load_family_medicines(
+    db: Session,
+    family_id: int,
+    warning_days: int | None = None,
+) -> list[Medicine]:
+    resolved_warning = (
+        warning_days
+        if warning_days is not None
+        else get_family_warning_days(db, family_id)
+    )
     medicines = list(
         db.scalars(
             select(Medicine)
@@ -52,11 +76,23 @@ def _load_family_medicines(db: Session, family_id: int) -> list[Medicine]:
     )
     all_batches = [batch for med in medicines for batch in med.batches]
     if all_batches:
-        refresh_batches_status(db, all_batches, commit=True)
+        refresh_batches_status(
+            db, all_batches, commit=True, warning_days=resolved_warning
+        )
     return medicines
 
 
-def _get_owned_medicine(db: Session, med_id: int, family_id: int) -> Medicine:
+def _get_owned_medicine(
+    db: Session,
+    med_id: int,
+    family_id: int,
+    warning_days: int | None = None,
+) -> Medicine:
+    resolved_warning = (
+        warning_days
+        if warning_days is not None
+        else get_family_warning_days(db, family_id)
+    )
     medicine = db.scalar(
         select(Medicine)
         .options(selectinload(Medicine.batches))
@@ -65,13 +101,22 @@ def _get_owned_medicine(db: Session, med_id: int, family_id: int) -> Medicine:
     if medicine is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="药品不存在")
     if medicine.batches:
-        refresh_batches_status(db, medicine.batches, commit=True)
+        refresh_batches_status(
+            db, medicine.batches, commit=True, warning_days=resolved_warning
+        )
     return medicine
 
 
-def _summarize_medicine(medicine: Medicine, today: date | None = None) -> dict:
+def _summarize_medicine(
+    medicine: Medicine,
+    today: date | None = None,
+    warning_days: int = 90,
+) -> dict:
     ref_today = today or date.today()
-    batches_out = [serialize_batch(batch, today=ref_today) for batch in medicine.batches]
+    batches_out = [
+        serialize_batch(batch, today=ref_today, warning_days=warning_days)
+        for batch in medicine.batches
+    ]
     batches_out.sort(key=lambda item: (item.effective_expire_date, item.id))
 
     active_batches = [item for item in batches_out if item.qty > QTY_EPSILON]
@@ -131,8 +176,44 @@ def _parse_leaflet_summary(raw: str | None) -> LeafletSummaryOut | None:
     return None
 
 
-def _to_medicine_detail(medicine: Medicine, today: date | None = None) -> MedicineDetailOut:
-    summary = _summarize_medicine(medicine, today=today)
+def parse_photo_annotations(raw: str | None) -> list[PhotoAnnotationItem]:
+    if not raw:
+        return []
+    try:
+        loaded = json.loads(raw)
+        if isinstance(loaded, list):
+            return [PhotoAnnotationItem(**item) for item in loaded if isinstance(item, dict)]
+    except Exception:
+        pass
+    return []
+
+
+def dump_photo_annotations(items: list[PhotoAnnotationItem] | None) -> str | None:
+    if not items:
+        return None
+    return json.dumps([item.model_dump() for item in items], ensure_ascii=False)
+
+
+def _cleanup_unreferenced_image(
+    db: Session,
+    image_url: str | None,
+    exclude_med_id: int | None = None,
+) -> None:
+    if not image_url or not image_url.startswith("/uploads/medicines/"):
+        return
+    stmt = select(Medicine.id).where(Medicine.image_url == image_url)
+    if exclude_med_id is not None:
+        stmt = stmt.where(Medicine.id != exclude_med_id)
+    if db.scalar(stmt.limit(1)) is None:
+        delete_medicine_image_file(image_url)
+
+
+def _to_medicine_detail(
+    medicine: Medicine,
+    today: date | None = None,
+    warning_days: int = 90,
+) -> MedicineDetailOut:
+    summary = _summarize_medicine(medicine, today=today, warning_days=warning_days)
     return MedicineDetailOut(
         id=medicine.id,
         family_id=medicine.family_id,
@@ -143,6 +224,8 @@ def _to_medicine_detail(medicine: Medicine, today: date | None = None) -> Medici
         location=medicine.location,
         target_group=medicine.target_group,
         min_stock=medicine.min_stock,
+        image_url=medicine.image_url,
+        photo_annotations=parse_photo_annotations(medicine.photo_annotations),
         created_at=medicine.created_at,
         available_qty=summary["available_qty"],
         total_qty=summary["total_qty"],
@@ -160,7 +243,10 @@ def get_dashboard_stats(
     db: Session = Depends(get_db),
 ) -> DashboardStatsOut:
     """Return aggregated dashboard counts and distinct category/location filters."""
-    medicines = _load_family_medicines(db, current_user.family_id)
+    warning_days = get_family_warning_days(db, current_user.family_id)
+    medicines = _load_family_medicines(
+        db, current_user.family_id, warning_days=warning_days
+    )
 
     active_batches = 0
     safe_count = 0
@@ -170,7 +256,7 @@ def get_dashboard_stats(
     low_stock_count = 0
 
     for medicine in medicines:
-        summary = _summarize_medicine(medicine)
+        summary = _summarize_medicine(medicine, warning_days=warning_days)
         if summary["is_low_stock"]:
             low_stock_count += 1
         for batch in summary["active_batches"]:
@@ -206,11 +292,14 @@ def get_restock_list(
     db: Session = Depends(get_db),
 ) -> list[RestockItemOut]:
     """Return medicines whose non-expired available quantity is at or below min_stock."""
-    medicines = _load_family_medicines(db, current_user.family_id)
+    warning_days = get_family_warning_days(db, current_user.family_id)
+    medicines = _load_family_medicines(
+        db, current_user.family_id, warning_days=warning_days
+    )
     restock_items: list[RestockItemOut] = []
 
     for medicine in medicines:
-        summary = _summarize_medicine(medicine)
+        summary = _summarize_medicine(medicine, warning_days=warning_days)
         if summary["is_low_stock"]:
             shortage = max(0.0, round(float(medicine.min_stock) - summary["available_qty"], 4))
             restock_items.append(
@@ -232,6 +321,202 @@ def get_restock_list(
     return restock_items
 
 
+@router.get("/analytics", response_model=CabinetAnalyticsOut)
+def get_cabinet_analytics(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CabinetAnalyticsOut:
+    """Return 90-day expiry timeline, category/location distribution, and 7-day adherence."""
+    today = date.today()
+    warning_days = get_family_warning_days(db, current_user.family_id)
+    medicines = _load_family_medicines(
+        db, current_user.family_id, warning_days=warning_days
+    )
+
+    active_batches = 0
+    safe_count = 0
+    warning_count = 0
+    urgent_count = 0
+    expired_count = 0
+    low_stock_count = 0
+    opened_batch_count = 0
+    photo_covered_count = 0
+
+    timeline_candidates: list[ExpiryTimelineItem] = []
+    cat_map: dict[str, dict[str, int]] = {}
+    loc_map: dict[str, int] = {}
+
+    for med in medicines:
+        summary = _summarize_medicine(med, today=today, warning_days=warning_days)
+        if summary["is_low_stock"]:
+            low_stock_count += 1
+        if med.image_url:
+            photo_covered_count += 1
+
+        cat_entry = cat_map.setdefault(
+            med.category, {"medicine_count": 0, "available_batch_count": 0}
+        )
+        cat_entry["medicine_count"] += 1
+        loc_map[med.location] = loc_map.get(med.location, 0) + 1
+
+        for batch in summary["active_batches"]:
+            active_batches += 1
+            if batch.opened_at is not None:
+                opened_batch_count += 1
+
+            if batch.status == STATUS_SAFE:
+                safe_count += 1
+                cat_entry["available_batch_count"] += 1
+            elif batch.status == STATUS_WARNING:
+                warning_count += 1
+                cat_entry["available_batch_count"] += 1
+            elif batch.status == STATUS_URGENT:
+                urgent_count += 1
+                cat_entry["available_batch_count"] += 1
+            elif batch.status == STATUS_EXPIRED:
+                expired_count += 1
+
+            if batch.remaining_days <= 90:
+                timeline_candidates.append(
+                    ExpiryTimelineItem(
+                        batch_id=batch.id,
+                        med_id=med.id,
+                        medicine_name=med.name,
+                        category=med.category,
+                        location=med.location,
+                        qty=batch.qty,
+                        unit=batch.unit,
+                        effective_expire_date=batch.effective_expire_date,
+                        remaining_days=batch.remaining_days,
+                        status=batch.status,
+                        is_opened=batch.opened_at is not None,
+                    )
+                )
+
+    if active_batches <= 0:
+        health_score = 100
+    else:
+        weighted = safe_count * 1.0 + warning_count * 0.65 + urgent_count * 0.25
+        health_score = max(0, min(100, round((weighted / active_batches) * 100)))
+
+    timeline_candidates.sort(key=lambda item: (item.remaining_days, item.med_id, item.batch_id))
+    bucket_specs = [
+        ("expired", "已过期待清理", "expired", lambda d: d <= 0),
+        ("within_30d", "30 天内紧急临期", "urgent", lambda d: 1 <= d <= 30),
+        ("days_31_60", "31–60 天近期关注", "warning", lambda d: 31 <= d <= 60),
+        ("days_61_90", "61–90 天提前备忘", "safe", lambda d: 61 <= d <= 90),
+    ]
+    timeline_buckets: list[ExpiryTimelineBucket] = []
+    for key, title, tone, pred in bucket_specs:
+        items = [it for it in timeline_candidates if pred(it.remaining_days)]
+        timeline_buckets.append(
+            ExpiryTimelineBucket(
+                key=key,
+                title=title,
+                tone=tone,
+                count=len(items),
+                items=items,
+            )
+        )
+
+    total_meds = len(medicines)
+    category_stats = [
+        CategoryStatItem(
+            category=cat,
+            medicine_count=vals["medicine_count"],
+            available_batch_count=vals["available_batch_count"],
+            share_pct=round((vals["medicine_count"] / total_meds) * 100) if total_meds > 0 else 0,
+        )
+        for cat, vals in sorted(
+            cat_map.items(), key=lambda pair: (-pair[1]["medicine_count"], pair[0])
+        )
+    ]
+    location_stats = [
+        LocationStatItem(
+            location=loc,
+            medicine_count=cnt,
+            share_pct=round((cnt / total_meds) * 100) if total_meds > 0 else 0,
+        )
+        for loc, cnt in sorted(loc_map.items(), key=lambda pair: (-pair[1], pair[0]))
+    ]
+
+    active_plans = list(
+        db.scalars(
+            select(MedicationPlan).where(
+                MedicationPlan.family_id == current_user.family_id,
+                MedicationPlan.is_active.is_(True),
+            )
+        ).all()
+    )
+    active_plan_ids = {p.id for p in active_plans}
+    start_day = today - timedelta(days=6)
+    checkins = (
+        list(
+            db.scalars(
+                select(MedicationCheckin).where(
+                    MedicationCheckin.family_id == current_user.family_id,
+                    MedicationCheckin.plan_id.in_(active_plan_ids),
+                    MedicationCheckin.checkin_date >= start_day,
+                    MedicationCheckin.checkin_date <= today,
+                )
+            ).all()
+        )
+        if active_plan_ids
+        else []
+    )
+    checkin_by_day: dict[date, set[int]] = {}
+    for chk in checkins:
+        checkin_by_day.setdefault(chk.checkin_date, set()).add(chk.plan_id)
+
+    adherence_7d: list[DailyAdherenceItem] = []
+    total_completed = 0
+    total_scheduled = 0
+    for offset in range(7):
+        day_val = start_day + timedelta(days=offset)
+        day_plan_ids = {p.id for p in active_plans if p.created_at.date() <= day_val}
+        scheduled = len(day_plan_ids)
+        completed = len(checkin_by_day.get(day_val, set()) & day_plan_ids)
+        total_scheduled += scheduled
+        total_completed += completed
+        rate_pct = round((completed / scheduled) * 100) if scheduled > 0 else 0
+        adherence_7d.append(
+            DailyAdherenceItem(
+                date_str=day_val.isoformat(),
+                label="今天" if day_val == today else f"{day_val.month}/{day_val.day}",
+                completed=completed,
+                scheduled=scheduled,
+                rate_pct=min(100, rate_pct),
+            )
+        )
+
+    adherence_7d_rate = (
+        min(100, round((total_completed / total_scheduled) * 100))
+        if total_scheduled > 0
+        else 0
+    )
+
+    return CabinetAnalyticsOut(
+        generated_at=datetime.now(),
+        health_score=health_score,
+        total_medicines=total_meds,
+        active_batches=active_batches,
+        safe_count=safe_count,
+        warning_count=warning_count,
+        urgent_count=urgent_count,
+        expired_count=expired_count,
+        low_stock_count=low_stock_count,
+        opened_batch_count=opened_batch_count,
+        photo_covered_count=photo_covered_count,
+        timeline_buckets=timeline_buckets,
+        category_stats=category_stats,
+        location_stats=location_stats,
+        adherence_7d_rate=adherence_7d_rate,
+        adherence_7d_completed=total_completed,
+        adherence_7d_scheduled=total_scheduled,
+        adherence_7d=adherence_7d,
+    )
+
+
 @router.get("", response_model=list[MedicineListItem])
 def list_medicines(
     keyword: str | None = Query(default=None),
@@ -243,7 +528,10 @@ def list_medicines(
     db: Session = Depends(get_db),
 ) -> list[MedicineListItem]:
     """List family medicines with multi-dimensional filters and urgency sorting."""
-    medicines = _load_family_medicines(db, current_user.family_id)
+    warning_days = get_family_warning_days(db, current_user.family_id)
+    medicines = _load_family_medicines(
+        db, current_user.family_id, warning_days=warning_days
+    )
 
     kw = keyword.strip().lower() if keyword and keyword.strip() else None
     cat = category.strip() if category and category.strip() else None
@@ -275,7 +563,7 @@ def list_medicines(
             if kw not in haystack:
                 continue
 
-        summary = _summarize_medicine(medicine)
+        summary = _summarize_medicine(medicine, warning_days=warning_days)
         if st:
             if st == "LOW_STOCK":
                 if not summary["is_low_stock"]:
@@ -298,6 +586,8 @@ def list_medicines(
             location=medicine.location,
             target_group=medicine.target_group,
             min_stock=medicine.min_stock,
+            image_url=medicine.image_url,
+            photo_annotations=parse_photo_annotations(medicine.photo_annotations),
             created_at=medicine.created_at,
             available_qty=summary["available_qty"],
             total_qty=summary["total_qty"],
@@ -337,16 +627,20 @@ def create_medicine(
         location=payload.location,
         target_group=payload.target_group,
         min_stock=payload.min_stock,
+        image_url=payload.image_url,
+        photo_annotations=dump_photo_annotations(payload.photo_annotations),
     )
     db.add(medicine)
     db.flush()
 
+    warning_days = get_family_warning_days(db, current_user.family_id)
     if payload.initial_batch is not None:
         init_batch = payload.initial_batch
         _, _, batch_status = compute_expiry_info(
             expire_date=init_batch.expire_date,
             opened_at=init_batch.opened_at,
             open_shelf_days=init_batch.open_shelf_days,
+            warning_days=warning_days,
         )
         qty = round(init_batch.qty, 4)
         batch = Batch(
@@ -372,8 +666,20 @@ def create_medicine(
         db.add(log)
 
     db.commit()
-    loaded = _get_owned_medicine(db, medicine.id, current_user.family_id)
-    return _to_medicine_detail(loaded)
+    loaded = _get_owned_medicine(
+        db, medicine.id, current_user.family_id, warning_days=warning_days
+    )
+    return _to_medicine_detail(loaded, warning_days=warning_days)
+
+
+@router.post("/upload-photo", response_model=MedicinePhotoUploadResponse)
+def upload_medicine_photo(
+    payload: MedicinePhotoUploadRequest,
+    current_user: User = Depends(get_current_user),
+) -> MedicinePhotoUploadResponse:
+    """Persist a compressed medicine photo and return its static /uploads URL."""
+    url = save_medicine_image_base64(payload.image_base64, current_user.family_id)
+    return MedicinePhotoUploadResponse(image_url=url)
 
 
 @router.get("/{med_id}", response_model=MedicineDetailOut)
@@ -383,8 +689,11 @@ def get_medicine_detail(
     db: Session = Depends(get_db),
 ) -> MedicineDetailOut:
     """Return medicine master profile and all batches sorted by effective expiration."""
-    medicine = _get_owned_medicine(db, med_id, current_user.family_id)
-    return _to_medicine_detail(medicine)
+    warning_days = get_family_warning_days(db, current_user.family_id)
+    medicine = _get_owned_medicine(
+        db, med_id, current_user.family_id, warning_days=warning_days
+    )
+    return _to_medicine_detail(medicine, warning_days=warning_days)
 
 
 @router.put("/{med_id}", response_model=MedicineDetailOut)
@@ -395,8 +704,12 @@ def update_medicine(
     db: Session = Depends(get_db),
 ) -> MedicineDetailOut:
     """Update editable fields on a medicine master record."""
-    medicine = _get_owned_medicine(db, med_id, current_user.family_id)
+    warning_days = get_family_warning_days(db, current_user.family_id)
+    medicine = _get_owned_medicine(
+        db, med_id, current_user.family_id, warning_days=warning_days
+    )
     fields = payload.model_fields_set
+    old_image_url = medicine.image_url
 
     if "name" in fields and payload.name is not None:
         medicine.name = payload.name
@@ -412,10 +725,57 @@ def update_medicine(
         medicine.target_group = payload.target_group
     if "min_stock" in fields and payload.min_stock is not None:
         medicine.min_stock = payload.min_stock
+    if "image_url" in fields:
+        medicine.image_url = payload.image_url
+    if "photo_annotations" in fields:
+        medicine.photo_annotations = dump_photo_annotations(payload.photo_annotations)
 
     db.commit()
-    loaded = _get_owned_medicine(db, med_id, current_user.family_id)
-    return _to_medicine_detail(loaded)
+    if "image_url" in fields and old_image_url and old_image_url != medicine.image_url:
+        _cleanup_unreferenced_image(db, old_image_url, exclude_med_id=medicine.id)
+    loaded = _get_owned_medicine(
+        db, med_id, current_user.family_id, warning_days=warning_days
+    )
+    return _to_medicine_detail(loaded, warning_days=warning_days)
+
+
+@router.put("/{med_id}/photo", response_model=MedicineDetailOut)
+def update_medicine_photo(
+    med_id: int,
+    payload: MedicinePhotoUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MedicineDetailOut:
+    """Upload/replace/clear a medicine's physical photo and update pin annotations."""
+    warning_days = get_family_warning_days(db, current_user.family_id)
+    medicine = _get_owned_medicine(
+        db, med_id, current_user.family_id, warning_days=warning_days
+    )
+    fields = payload.model_fields_set
+    old_image_url = medicine.image_url
+
+    if payload.clear_photo:
+        medicine.image_url = None
+        medicine.photo_annotations = None
+    else:
+        if payload.image_base64 and payload.image_base64.strip():
+            medicine.image_url = save_medicine_image_base64(
+                payload.image_base64,
+                current_user.family_id,
+            )
+        elif "image_url" in fields:
+            medicine.image_url = payload.image_url
+
+        if "photo_annotations" in fields:
+            medicine.photo_annotations = dump_photo_annotations(payload.photo_annotations)
+
+    db.commit()
+    if old_image_url and old_image_url != medicine.image_url:
+        _cleanup_unreferenced_image(db, old_image_url, exclude_med_id=medicine.id)
+    loaded = _get_owned_medicine(
+        db, med_id, current_user.family_id, warning_days=warning_days
+    )
+    return _to_medicine_detail(loaded, warning_days=warning_days)
 
 
 @router.delete("/{med_id}")
@@ -426,8 +786,11 @@ def delete_medicine(
 ) -> dict[str, str]:
     """Delete a medicine and cascade delete its batches while retaining usage logs."""
     medicine = _get_owned_medicine(db, med_id, current_user.family_id)
+    old_image_url = medicine.image_url
+    deleted_med_id = medicine.id
     db.delete(medicine)
     db.commit()
+    _cleanup_unreferenced_image(db, old_image_url, exclude_med_id=deleted_med_id)
     return {"message": "药品已删除"}
 
 

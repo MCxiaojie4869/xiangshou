@@ -184,8 +184,22 @@ function confirmLogout(): void {
       </text>
     </view>
 
-    <!-- 2x2 功能导航区 -->
+    <!-- 2x3 功能导航区 -->
     <view class="hub-grid xs-fade-up" style="animation-delay: 80ms">
+      <view
+        class="card hub-tile xs-pressable"
+        @click="navigateTo('/pages/emergency-card/index')"
+      >
+        <text class="hub-title">就医急救卡</text>
+        <text class="hub-sub">过敏史 · 7天服药速览</text>
+      </view>
+      <view
+        class="card hub-tile xs-pressable"
+        @click="navigateTo('/pages/analytics/index')"
+      >
+        <text class="hub-title">药箱健康报表</text>
+        <text class="hub-sub">90天效期轴 · 依从率</text>
+      </view>
       <view
         class="card hub-tile xs-pressable"
         @click="navigateTo('/pages/profile/index')"

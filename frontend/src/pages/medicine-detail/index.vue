@@ -2,20 +2,27 @@
 import { computed, reactive, ref } from "vue";
 import { onLoad, onShow } from "@dcloudio/uni-app";
 import { discardBatchApi, openBatchApi } from "@/api/batch";
+import { listLocationPhotosApi } from "@/api/family";
 import { listHealthProfilesApi } from "@/api/healthProfile";
 import {
   deleteMedicineApi,
   getMedicineDetailApi,
   takeMedicineApi,
+  updateMedicinePhotoApi,
 } from "@/api/medicine";
+import { resolveMediaUrl } from "@/api/request";
 import type {
   BatchOut,
   HealthProfileOut,
+  LocationPhotoOut,
   MedicineDetailOut,
+  PhotoAnnotationItem,
   TakeMedicineResponse,
 } from "@/api/types";
 import BatchCard from "@/components/BatchCard.vue";
+import LocationPhotoModal from "@/components/LocationPhotoModal.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
+import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
@@ -25,6 +32,7 @@ import {
   formatQty,
   getTodayIso,
 } from "@/utils/format";
+import { compressImageToBase64 } from "@/utils/image";
 import { getCategoryIcon } from "@/utils/safetyGuides";
 
 const userStore = useUserStore();
@@ -61,6 +69,26 @@ const opening = ref(false);
 const showDiscardModal = ref(false);
 const discardNote = ref("");
 const discarding = ref(false);
+
+// Physical photo & pin annotation state
+const editingPins = ref(false);
+const draftPins = ref<PhotoAnnotationItem[]>([]);
+const savingPhoto = ref(false);
+const showPhotoZoomModal = ref(false);
+
+// Storage location scene photo state
+const locationPhotos = ref<LocationPhotoOut[]>([]);
+const showLocationModal = ref(false);
+
+const resolvedPhotoUrl = computed(() =>
+  resolveMediaUrl(detail.value?.image_url),
+);
+
+const currentLocationPhoto = computed<LocationPhotoOut | null>(() => {
+  const loc = detail.value?.location?.trim();
+  if (!loc) return null;
+  return locationPhotos.value.find((p) => p.location_name === loc) || null;
+});
 
 const nextFefoBatchId = computed(() => {
   if (!detail.value) return null;
@@ -128,7 +156,16 @@ onShow(async () => {
       healthProfiles.value = list;
     })
     .catch(() => undefined);
+  refreshLocationPhotos();
 });
+
+async function refreshLocationPhotos(): Promise<void> {
+  try {
+    locationPhotos.value = await listLocationPhotosApi();
+  } catch {
+    // non-blocking
+  }
+}
 
 async function loadDetail(): Promise<void> {
   loading.value = true;
@@ -271,6 +308,96 @@ function goAiLeaflet(): void {
   });
 }
 
+function startEditPins(): void {
+  draftPins.value = (detail.value?.photo_annotations || []).map((p) => ({
+    ...p,
+  }));
+  editingPins.value = true;
+}
+
+function cancelEditPins(): void {
+  editingPins.value = false;
+  draftPins.value = [];
+}
+
+async function savePins(): Promise<void> {
+  if (!detail.value || savingPhoto.value) return;
+  savingPhoto.value = true;
+  try {
+    detail.value = await updateMedicinePhotoApi(medId.value, {
+      photo_annotations: draftPins.value,
+    });
+    editingPins.value = false;
+    uni.showToast({ title: "已保存图片标记", icon: "success" });
+  } catch {
+    // handled in request wrapper
+  } finally {
+    savingPhoto.value = false;
+  }
+}
+
+function handleUploadOrReplacePhoto(): void {
+  if (savingPhoto.value) return;
+  uni.chooseImage({
+    count: 1,
+    sizeType: ["compressed", "original"],
+    sourceType: ["album", "camera"],
+    success: async (res) => {
+      const rawPaths = Array.isArray(res.tempFilePaths)
+        ? res.tempFilePaths
+        : res.tempFilePaths
+          ? [res.tempFilePaths]
+          : [];
+      const path = rawPaths[0];
+      if (!path) return;
+      savingPhoto.value = true;
+      try {
+        const compressed = await compressImageToBase64(path, 800, 0.78);
+        const currentPins = editingPins.value
+          ? draftPins.value
+          : detail.value?.photo_annotations || [];
+        detail.value = await updateMedicinePhotoApi(medId.value, {
+          image_base64: compressed,
+          photo_annotations: currentPins,
+        });
+        uni.showToast({ title: "已保存实物照片", icon: "success" });
+      } catch (err) {
+        uni.showToast({
+          title: err instanceof Error ? err.message : "上传失败",
+          icon: "none",
+        });
+      } finally {
+        savingPhoto.value = false;
+      }
+    },
+  });
+}
+
+function handleClearPhoto(): void {
+  if (savingPhoto.value || !detail.value?.image_url) return;
+  uni.showModal({
+    title: "移除实物照片",
+    content: "确认移除该药品的实物对照照片及其图上标记吗？",
+    confirmColor: "#A61B1B",
+    success: async (res) => {
+      if (!res.confirm) return;
+      savingPhoto.value = true;
+      try {
+        detail.value = await updateMedicinePhotoApi(medId.value, {
+          clear_photo: true,
+        });
+        editingPins.value = false;
+        draftPins.value = [];
+        uni.showToast({ title: "已移除实物照", icon: "none" });
+      } catch {
+        // handled in request wrapper
+      } finally {
+        savingPhoto.value = false;
+      }
+    },
+  });
+}
+
 function confirmDeleteMedicine(): void {
   if (!detail.value) return;
   uni.showModal({
@@ -322,7 +449,12 @@ function confirmDeleteMedicine(): void {
 
         <view class="tag-row">
           <text class="meta-tag">{{ detail.category }}</text>
-          <text class="meta-tag">{{ detail.location }}</text>
+          <text
+            class="meta-tag loc-tag-clickable xs-pressable"
+            @click="showLocationModal = true"
+          >
+            📍 {{ detail.location }} · {{ currentLocationPhoto ? "看收纳实景" : "配实景图" }}
+          </text>
           <text class="meta-tag">{{ detail.target_group }}</text>
           <text v-if="detail.is_low_stock" class="low-stock-tag">
             低于预警阈值
@@ -381,6 +513,50 @@ function confirmDeleteMedicine(): void {
           <view class="ai-quick-btn xs-pressable" @click="goAiLeaflet">
             <text class="ai-quick-text">拍说明书提炼</text>
           </view>
+        </view>
+      </view>
+
+      <!-- 实物对照与图上标记卡片 -->
+      <view class="card photo-card xs-fade-up">
+        <view class="photo-head">
+          <text class="photo-card-title">实物对照与图上标记</text>
+          <view v-if="resolvedPhotoUrl" class="photo-ops-bar">
+            <template v-if="editingPins">
+              <text class="photo-op-save" @click="savePins">
+                {{ savingPhoto ? "保存中..." : "保存标记" }}
+              </text>
+              <text class="photo-op-link" @click="cancelEditPins">取消</text>
+            </template>
+            <template v-else>
+              <text class="photo-op-save" @click="startEditPins">📌 编辑标记</text>
+              <text class="photo-op-link" @click="handleUploadOrReplacePhoto">
+                更换照片
+              </text>
+              <text class="photo-op-danger" @click="handleClearPhoto">移除</text>
+            </template>
+          </view>
+        </view>
+
+        <MedicinePhotoAnnotator
+          v-if="resolvedPhotoUrl"
+          :image-url="resolvedPhotoUrl"
+          :annotations="editingPins ? draftPins : detail.photo_annotations || []"
+          :editable="editingPins"
+          @update:annotations="draftPins = $event"
+          @zoom="showPhotoZoomModal = true"
+        />
+
+        <view
+          v-else
+          class="photo-upload-empty xs-pressable"
+          @click="handleUploadOrReplacePhoto"
+        >
+          <text class="photo-upload-empty-title">
+            {{ savingPhoto ? "正在上传实物照片..." : "📷 拍一张药品实物照" }}
+          </text>
+          <text class="photo-upload-empty-sub">
+            可把药盒手写标记拍进去，也支持图上加标注，取药防拿错
+          </text>
         </view>
       </view>
 
@@ -444,6 +620,18 @@ function confirmDeleteMedicine(): void {
         <text class="modal-desc">
           {{ detail.name }} · 当前未过期可用余量：{{ formatQty(detail.available_qty) }} {{ detail.unit || "" }}
         </text>
+
+        <view v-if="resolvedPhotoUrl" class="take-photo-ref">
+          <text class="take-photo-tip">
+            取药前请对照实物药盒与标记，确认无误后再服用：
+          </text>
+          <MedicinePhotoAnnotator
+            :image-url="resolvedPhotoUrl"
+            :annotations="detail.photo_annotations || []"
+            :compact="true"
+            @zoom="showPhotoZoomModal = true"
+          />
+        </view>
 
         <view class="field-group">
           <text class="field-label">取用数量（{{ detail.unit || "份" }}）</text>
@@ -665,6 +853,34 @@ function confirmDeleteMedicine(): void {
         </view>
       </view>
     </view>
+
+    <!-- 实物对照大图弹窗（保留图钉标记） -->
+    <view
+      v-if="showPhotoZoomModal && resolvedPhotoUrl && detail"
+      class="modal-mask zoom-modal-mask xs-mask-in"
+      @click="showPhotoZoomModal = false"
+    >
+      <view class="modal-card zoom-modal-card xs-pop-in" @click.stop>
+        <view class="zoom-head">
+          <text class="modal-title">{{ detail.name }} · 实物对照</text>
+          <text class="zoom-close" @click="showPhotoZoomModal = false">关闭</text>
+        </view>
+        <MedicinePhotoAnnotator
+          :image-url="resolvedPhotoUrl"
+          :annotations="detail.photo_annotations || []"
+          :show-zoom="false"
+        />
+      </view>
+    </view>
+
+    <LocationPhotoModal
+      v-if="detail"
+      :visible="showLocationModal"
+      :locations="[detail.location]"
+      :initial-location="detail.location"
+      @close="showLocationModal = false"
+      @updated="refreshLocationPhotos"
+    />
   </view>
 </template>
 
@@ -825,6 +1041,14 @@ function confirmDeleteMedicine(): void {
 
 .text-danger {
   color: var(--status-urgent);
+}
+
+.loc-tag-clickable {
+  background-color: #EDF7F5;
+  color: var(--color-primary-dark);
+  border: 1px solid #B7DCD4;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .action-sep {
@@ -1225,5 +1449,121 @@ function confirmDeleteMedicine(): void {
   height: 48px;
   line-height: 46px;
   font-size: 16px;
+}
+
+.photo-card {
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.photo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.photo-card-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.photo-ops-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.photo-op-save {
+  font-size: 12px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background-color: var(--color-primary);
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.photo-op-link {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary-dark);
+  cursor: pointer;
+}
+
+.photo-op-danger {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-urgent);
+  cursor: pointer;
+}
+
+.photo-upload-empty {
+  border: 1.5px dashed #8EC2B9;
+  border-radius: 12px;
+  background-color: #F4FAF8;
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.photo-upload-empty-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.photo-upload-empty-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.take-photo-ref {
+  background-color: #F5FAF8;
+  border: 1px solid #C8E2DC;
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.take-photo-tip {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.zoom-modal-mask {
+  z-index: 120;
+}
+
+.zoom-modal-card {
+  max-width: 480px;
+}
+
+.zoom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.zoom-close {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-primary);
+  padding: 4px 8px;
+  cursor: pointer;
 }
 </style>

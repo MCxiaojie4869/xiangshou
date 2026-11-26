@@ -1,20 +1,37 @@
-from fastapi import APIRouter, Body, Depends, HTTPException, status
+from datetime import datetime
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
+from app.models.batch import Batch
+from app.models.drug_catalog import DrugCatalog
 from app.models.family import Family
 from app.models.health_profile import HealthProfile
+from app.models.location_photo import LocationPhoto
+from app.models.medicine import Medicine
 from app.models.user import User
 from app.schemas.family import (
     FamilyDetailOut,
     FamilyMemberOut,
+    FamilyPreferencesUpdateRequest,
     JoinFamilyRequest,
     LeaveFamilyRequest,
+    LocationPhotoOut,
+    LocationPhotoUpsertRequest,
+    SystemStatusOut,
     TransferAdminRequest,
     UpdateFamilyRequest,
 )
 from app.security import generate_invite_code, get_current_user
+from app.services.expiry_engine import refresh_batches_status, resolve_expiry_thresholds
+from app.services.media_storage import (
+    delete_location_image_file,
+    save_location_image_base64,
+)
+from app.services.scheduler import get_scheduler_status
 
 router = APIRouter(prefix="/api/family", tags=["Family"])
 
@@ -268,3 +285,173 @@ def update_family(
     family.name = payload.name
     db.commit()
     return _build_family_detail(db, family.id)
+
+
+def _build_system_status(db: Session, family_id: int) -> SystemStatusOut:
+    family = db.get(Family, family_id)
+    if family is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="家庭空间不存在")
+
+    warning_days = int(family.warning_days or 90)
+    urgent_days, effective_warning = resolve_expiry_thresholds(warning_days)
+
+    catalog_count = db.scalar(select(func.count(DrugCatalog.id))) or 0
+    family_medicine_count = (
+        db.scalar(select(func.count(Medicine.id)).where(Medicine.family_id == family_id)) or 0
+    )
+    family_photo_count = (
+        db.scalar(
+            select(func.count(Medicine.id)).where(
+                Medicine.family_id == family_id,
+                Medicine.image_url.is_not(None),
+                Medicine.image_url != "",
+            )
+        )
+        or 0
+    )
+
+    ai_mode = "real" if settings.AI_RECOGNIZE_MODE.strip().lower() == "real" else "mock"
+    if ai_mode == "real" and settings.QWEN_API_KEY and settings.DEEPSEEK_API_KEY:
+        pipeline_label = "双模型视觉+核对流水线（在线）"
+    elif ai_mode == "real":
+        pipeline_label = "真实识别模式（密钥未全配置，按需回退）"
+    else:
+        pipeline_label = "演示防幻觉流水线（Mock 稳定模式）"
+
+    sched = get_scheduler_status()
+    return SystemStatusOut(
+        warning_days=effective_warning,
+        urgent_days=urgent_days,
+        ai_mode=ai_mode,
+        ai_pipeline_label=pipeline_label,
+        vision_model=settings.QWEN_VL_MODEL,
+        reasoning_model=settings.DEEPSEEK_MODEL,
+        catalog_count=catalog_count,
+        family_medicine_count=family_medicine_count,
+        family_photo_count=family_photo_count,
+        scheduler_running=bool(sched["running"]),
+        scheduler_schedule=str(sched["schedule"]),
+        scheduler_next_run_time=sched.get("next_run_time"),
+        scheduler_last_run_at=sched.get("last_run_at"),
+        app_version="0.5.0",
+    )
+
+
+@router.get("/system-status", response_model=SystemStatusOut)
+def get_system_status(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SystemStatusOut:
+    """Return live AI pipeline, catalog, scheduler, and expiry preference telemetry."""
+    return _build_system_status(db, current_user.family_id)
+
+
+@router.put("/preferences", response_model=SystemStatusOut)
+def update_family_preferences(
+    payload: FamilyPreferencesUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SystemStatusOut:
+    """Update family expiry warning window and recalculate all family batch statuses."""
+    family = db.get(Family, current_user.family_id)
+    if family is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="家庭空间不存在")
+
+    family.warning_days = payload.warning_days
+    batches = list(
+        db.scalars(
+            select(Batch).join(Batch.medicine).where(Medicine.family_id == current_user.family_id)
+        ).all()
+    )
+    refresh_batches_status(
+        db, batches, commit=False, warning_days=payload.warning_days
+    )
+    db.commit()
+    return _build_system_status(db, current_user.family_id)
+
+
+@router.get("/location-photos", response_model=list[LocationPhotoOut])
+def list_location_photos(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[LocationPhotoOut]:
+    """List saved storage location scene photos for the current family."""
+    rows = db.scalars(
+        select(LocationPhoto)
+        .where(LocationPhoto.family_id == current_user.family_id)
+        .order_by(LocationPhoto.updated_at.desc(), LocationPhoto.id.desc())
+    ).all()
+    return [LocationPhotoOut.model_validate(r) for r in rows]
+
+
+@router.put("/location-photos", response_model=LocationPhotoOut)
+def upsert_location_photo(
+    payload: LocationPhotoUpsertRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> LocationPhotoOut:
+    """Upload or update a scene photo and finding tip for a family storage location."""
+    existing = db.scalar(
+        select(LocationPhoto).where(
+            LocationPhoto.family_id == current_user.family_id,
+            LocationPhoto.location_name == payload.location_name,
+        )
+    )
+    old_image_url = existing.image_url if existing is not None else None
+    new_image_url: str | None = None
+
+    if payload.image_base64 and payload.image_base64.strip():
+        new_image_url = save_location_image_base64(
+            payload.image_base64, current_user.family_id
+        )
+
+    if existing is None:
+        if new_image_url is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="请先上传收纳位置实景照片",
+            )
+        existing = LocationPhoto(
+            family_id=current_user.family_id,
+            location_name=payload.location_name,
+            image_url=new_image_url,
+            note=payload.note,
+            updated_at=datetime.now(),
+        )
+        db.add(existing)
+    else:
+        if new_image_url is not None:
+            existing.image_url = new_image_url
+        if "note" in payload.model_fields_set:
+            existing.note = payload.note
+        existing.updated_at = datetime.now()
+
+    db.commit()
+    db.refresh(existing)
+    if new_image_url and old_image_url and old_image_url != new_image_url:
+        delete_location_image_file(old_image_url)
+    return LocationPhotoOut.model_validate(existing)
+
+
+@router.delete("/location-photos")
+def delete_location_photo(
+    location_name: str = Query(min_length=1, max_length=50),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Delete a saved storage location scene photo and clean up its image file."""
+    clean_name = location_name.strip()
+    existing = db.scalar(
+        select(LocationPhoto).where(
+            LocationPhoto.family_id == current_user.family_id,
+            LocationPhoto.location_name == clean_name,
+        )
+    )
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="该位置暂无实景照")
+
+    old_url = existing.image_url
+    db.delete(existing)
+    db.commit()
+    delete_location_image_file(old_url)
+    return {"message": "位置实景照已移除"}

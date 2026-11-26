@@ -89,6 +89,18 @@
       "style": {
         "navigationBarTitleText": "AI 药箱助手"
       }
+    },
+    {
+      "path": "pages/emergency-card/index",
+      "style": {
+        "navigationBarTitleText": "就医速览急救卡"
+      }
+    },
+    {
+      "path": "pages/analytics/index",
+      "style": {
+        "navigationBarTitleText": "药箱健康报表"
+      }
     }
   ],
   "globalStyle": {

@@ -84,5 +84,13 @@ def init_db() -> None:
         "medicines",
         {
             "leaflet_summary": "TEXT",
+            "image_url": "VARCHAR(255)",
+            "photo_annotations": "TEXT",
+        },
+    )
+    _ensure_missing_columns(
+        "families",
+        {
+            "warning_days": "INTEGER NOT NULL DEFAULT 90",
         },
     )

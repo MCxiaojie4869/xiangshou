@@ -256,6 +256,12 @@ function goBackHub(): void {
 
           <view class="op-row">
             <text
+              class="op-btn op-er"
+              @click="uni.navigateTo({ url: `/pages/emergency-card/index?profileId=${item.id}` })"
+            >
+              急救卡
+            </text>
+            <text
               v-if="canEditProfile(item)"
               class="op-btn"
               @click="openEditModal(item)"
@@ -623,6 +629,11 @@ function goBackHub(): void {
 .op-danger {
   color: var(--status-urgent);
   background-color: #FDF2F2;
+}
+
+.op-er {
+  color: #B91C1C;
+  background-color: #FEE2E2;
 }
 
 .meta-row {

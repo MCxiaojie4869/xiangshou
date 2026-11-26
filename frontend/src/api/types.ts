@@ -1,6 +1,23 @@
 export type ExpiryStatus = "SAFE" | "WARNING" | "URGENT" | "EXPIRED" | "EMPTY";
 export type ActionType = "IN" | "OUT_FEFO" | "OPEN" | "DISCARD";
 export type TargetGroup = "成人通用" | "儿童专用" | "老人慢病";
+export type PhotoPinColor = "red" | "amber" | "teal" | "blue";
+
+export interface PhotoAnnotationItem {
+  id: string;
+  x: number;
+  y: number;
+  label: string;
+  color: PhotoPinColor | string;
+  scale?: number;
+}
+
+export interface MedicinePhotoUpdatePayload {
+  image_base64?: string | null;
+  image_url?: string | null;
+  clear_photo?: boolean;
+  photo_annotations?: PhotoAnnotationItem[] | null;
+}
 
 export interface FamilyBrief {
   id: number;
@@ -227,6 +244,8 @@ export interface MedicineCreatePayload {
   location: string;
   target_group: TargetGroup;
   min_stock: number;
+  image_url?: string | null;
+  photo_annotations?: PhotoAnnotationItem[] | null;
   initial_batch?: BatchCreatePayload | null;
 }
 
@@ -238,6 +257,8 @@ export interface MedicineUpdatePayload {
   location?: string;
   target_group?: TargetGroup;
   min_stock?: number;
+  image_url?: string | null;
+  photo_annotations?: PhotoAnnotationItem[] | null;
 }
 
 export interface MedicineListItem {
@@ -250,6 +271,8 @@ export interface MedicineListItem {
   location: string;
   target_group: TargetGroup;
   min_stock: number;
+  image_url?: string | null;
+  photo_annotations?: PhotoAnnotationItem[];
   created_at: string;
   available_qty: number;
   total_qty: number;
@@ -280,6 +303,8 @@ export interface MedicineDetailOut {
   location: string;
   target_group: TargetGroup;
   min_stock: number;
+  image_url?: string | null;
+  photo_annotations?: PhotoAnnotationItem[];
   created_at: string;
   available_qty: number;
   total_qty: number;
@@ -544,6 +569,8 @@ export interface MedicationPlanOut {
   medicine_location: string;
   medicine_available_qty: number;
   medicine_unit: string | null;
+  medicine_image_url?: string | null;
+  medicine_photo_annotations?: PhotoAnnotationItem[];
   patient_profile_id: number | null;
   patient_name: string | null;
   title: string;
@@ -608,5 +635,160 @@ export interface MedicationPlanCheckinResponse {
   deducted_amount: number;
   remaining_available_qty: number | null;
   deductions: TakeMedicineResponse["deductions"];
+  message: string;
+}
+
+export interface EmergencyPlanItem {
+  plan_id: number;
+  med_id: number;
+  medicine_name: string;
+  category: string;
+  dose_amount: number;
+  dose_unit: string;
+  time_slot: string;
+  frequency: string;
+  note: string | null;
+  checked_in_today: boolean;
+}
+
+export interface EmergencyRecentIntakeItem {
+  log_id: number;
+  med_id: number | null;
+  medicine_name: string;
+  category: string | null;
+  amount: number;
+  unit: string;
+  note: string | null;
+  taken_at: string;
+}
+
+export interface EmergencyCardOut {
+  generated_at: string;
+  family_name: string;
+  profile: HealthProfileOut;
+  age_years: number | null;
+  active_plans: EmergencyPlanItem[];
+  recent_intakes_7d: EmergencyRecentIntakeItem[];
+  copy_text: string;
+}
+
+export interface ExpiryTimelineItem {
+  batch_id: number;
+  med_id: number;
+  medicine_name: string;
+  category: string;
+  location: string;
+  qty: number;
+  unit: string;
+  effective_expire_date: string;
+  remaining_days: number;
+  status: ExpiryStatus | string;
+  is_opened: boolean;
+}
+
+export interface ExpiryTimelineBucket {
+  key: string;
+  title: string;
+  tone: "expired" | "urgent" | "warning" | "safe" | string;
+  count: number;
+  items: ExpiryTimelineItem[];
+}
+
+export interface CategoryStatItem {
+  category: string;
+  medicine_count: number;
+  available_batch_count: number;
+  share_pct: number;
+}
+
+export interface LocationStatItem {
+  location: string;
+  medicine_count: number;
+  share_pct: number;
+}
+
+export interface DailyAdherenceItem {
+  date_str: string;
+  label: string;
+  completed: number;
+  scheduled: number;
+  rate_pct: number;
+}
+
+export interface CabinetAnalyticsOut {
+  generated_at: string;
+  health_score: number;
+  total_medicines: number;
+  active_batches: number;
+  safe_count: number;
+  warning_count: number;
+  urgent_count: number;
+  expired_count: number;
+  low_stock_count: number;
+  opened_batch_count: number;
+  photo_covered_count: number;
+  timeline_buckets: ExpiryTimelineBucket[];
+  category_stats: CategoryStatItem[];
+  location_stats: LocationStatItem[];
+  adherence_7d_rate: number;
+  adherence_7d_completed: number;
+  adherence_7d_scheduled: number;
+  adherence_7d: DailyAdherenceItem[];
+}
+
+export interface SystemStatusOut {
+  warning_days: number;
+  urgent_days: number;
+  ai_mode: "real" | "mock" | string;
+  ai_pipeline_label: string;
+  vision_model: string;
+  reasoning_model: string;
+  catalog_count: number;
+  family_medicine_count: number;
+  family_photo_count: number;
+  scheduler_running: boolean;
+  scheduler_schedule: string;
+  scheduler_next_run_time: string | null;
+  scheduler_last_run_at: string | null;
+  app_version: string;
+}
+
+export interface LocationPhotoOut {
+  id: number;
+  location_name: string;
+  image_url: string;
+  note: string | null;
+  updated_at: string;
+}
+
+export interface LocationPhotoUpsertPayload {
+  location_name: string;
+  image_base64?: string | null;
+  note?: string | null;
+}
+
+export interface ExpiredBatchItemOut {
+  batch_id: number;
+  med_id: number;
+  medicine_name: string;
+  category: string;
+  location: string;
+  image_url: string | null;
+  qty: number;
+  unit: string;
+  effective_expire_date: string;
+  expired_days: number;
+  is_opened: boolean;
+}
+
+export interface BatchBulkDiscardPayload {
+  batch_ids: number[];
+  note?: string | null;
+}
+
+export interface BatchBulkDiscardResponse {
+  discarded_count: number;
+  discarded_batch_ids: number[];
+  skipped_count: number;
   message: string;
 }

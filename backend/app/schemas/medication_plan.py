@@ -2,7 +2,7 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.schemas.medicine import TakeDeductionItem
+from app.schemas.medicine import PhotoAnnotationItem, TakeDeductionItem
 
 
 def _strip_opt(value: str | None) -> str | None:
@@ -68,6 +68,8 @@ class MedicationPlanOut(BaseModel):
     medicine_location: str
     medicine_available_qty: float
     medicine_unit: str | None = None
+    medicine_image_url: str | None = None
+    medicine_photo_annotations: list[PhotoAnnotationItem] = Field(default_factory=list)
     patient_profile_id: int | None = None
     patient_name: str | None = None
     title: str

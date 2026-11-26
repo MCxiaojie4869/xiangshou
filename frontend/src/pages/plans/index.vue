@@ -10,6 +10,7 @@ import {
   getTodayPlansApi,
   updatePlanApi,
 } from "@/api/plans";
+import { resolveMediaUrl } from "@/api/request";
 import type {
   HealthProfileOut,
   MedicationPlanOut,
@@ -18,6 +19,7 @@ import type {
 } from "@/api/types";
 import EmptyState from "@/components/EmptyState.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
+import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
 import { useMedicineStore } from "@/stores/medicine";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
@@ -36,6 +38,7 @@ const showPaused = ref(false);
 const activeScope = ref<"mine" | "family">("mine");
 const summary = ref<TodayPlansSummaryOut | null>(null);
 const checkingId = ref<number | null>(null);
+const confirmCheckinPlan = ref<MedicationPlanOut | null>(null);
 
 const showAddModal = ref(false);
 const creating = ref(false);
@@ -216,8 +219,7 @@ async function executeCheckin(
   }
 }
 
-function handleCheckin(plan: MedicationPlanOut): void {
-  if (!plan.is_active || plan.checked_in_today || !plan.can_checkin) return;
+function proceedCheckin(plan: MedicationPlanOut): void {
   if (plan.medicine_available_qty + 1e-9 < plan.dose_amount) {
     uni.showModal({
       title: "在库余量不足",
@@ -232,6 +234,23 @@ function handleCheckin(plan: MedicationPlanOut): void {
     return;
   }
   executeCheckin(plan, true);
+}
+
+function handleCheckin(plan: MedicationPlanOut): void {
+  if (!plan.is_active || plan.checked_in_today || !plan.can_checkin) return;
+  if (plan.medicine_image_url) {
+    confirmCheckinPlan.value = plan;
+    return;
+  }
+  proceedCheckin(plan);
+}
+
+function confirmCheckinWithPhoto(): void {
+  const plan = confirmCheckinPlan.value;
+  confirmCheckinPlan.value = null;
+  if (plan) {
+    proceedCheckin(plan);
+  }
 }
 
 async function togglePlanActive(plan: MedicationPlanOut): Promise<void> {
@@ -377,11 +396,31 @@ async function toggleShowPaused(): Promise<void> {
           class="med-link-row"
           @click="goMedicineDetail(plan.med_id)"
         >
+          <image
+            v-if="plan.medicine_image_url"
+            :src="resolveMediaUrl(plan.medicine_image_url)"
+            mode="aspectFill"
+            class="plan-med-thumb"
+          />
           <text class="med-info-text">
             {{ plan.medicine_name }} · 每次 {{ formatQty(plan.dose_amount) }} {{ plan.dose_unit }} · {{ plan.medicine_location }}
           </text>
           <text class="med-stock-text">
             余 {{ formatQty(plan.medicine_available_qty) }} {{ plan.medicine_unit || plan.dose_unit }} ›
+          </text>
+        </view>
+
+        <view
+          v-if="(plan.medicine_photo_annotations?.length ?? 0) > 0"
+          class="plan-pin-row"
+        >
+          <text
+            v-for="pin in (plan.medicine_photo_annotations || []).slice(0, 2)"
+            :key="pin.id"
+            class="med-pin-chip"
+            :class="`pin-tone-${pin.color || 'red'}`"
+          >
+            📌 {{ pin.label }}
           </text>
         </view>
 
@@ -566,6 +605,41 @@ async function toggleShowPaused(): Promise<void> {
             @click="submitNewPlan"
           >
             {{ creating ? "保存中..." : "保存计划" }}
+          </button>
+        </view>
+      </view>
+    </view>
+
+    <!-- 打卡前实物对照确认弹窗 -->
+    <view
+      v-if="confirmCheckinPlan"
+      class="modal-mask xs-mask-in"
+      @click="confirmCheckinPlan = null"
+    >
+      <view class="modal-card xs-pop-in" @click.stop>
+        <text class="modal-title" style="margin-bottom: 4px">取药实物对照确认</text>
+        <text class="checkin-modal-meta">
+          {{ confirmCheckinPlan.medicine_name }} · 每次 {{ formatQty(confirmCheckinPlan.dose_amount) }} {{ confirmCheckinPlan.dose_unit }} · {{ confirmCheckinPlan.medicine_location }}
+        </text>
+        <MedicinePhotoAnnotator
+          v-if="confirmCheckinPlan.medicine_image_url"
+          :image-url="resolveMediaUrl(confirmCheckinPlan.medicine_image_url)"
+          :annotations="confirmCheckinPlan.medicine_photo_annotations || []"
+          :compact="true"
+          :show-zoom="false"
+        />
+        <view class="modal-actions">
+          <button
+            class="btn-outline modal-btn"
+            @click="confirmCheckinPlan = null"
+          >
+            取消
+          </button>
+          <button
+            class="btn-primary modal-btn xs-pressable"
+            @click="confirmCheckinWithPhoto"
+          >
+            确认是这盒药，完成打卡
           </button>
         </view>
       </view>
@@ -1075,5 +1149,61 @@ async function toggleShowPaused(): Promise<void> {
 .is-care-mode .scope-tab {
   height: 42px;
   font-size: 16px;
+}
+
+.plan-med-thumb {
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  border: 1px solid #C8DDD7;
+  background-color: #EEF5F3;
+  flex-shrink: 0;
+}
+
+.plan-pin-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.med-pin-chip {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+
+.pin-tone-red {
+  background-color: #FDECEC;
+  border-color: #F5B8B8;
+  color: #B71C1C;
+}
+
+.pin-tone-amber {
+  background-color: #FEF3C7;
+  border-color: #F6D57A;
+  color: #B45309;
+}
+
+.pin-tone-teal {
+  background-color: #E6F5F3;
+  border-color: #A9D9D1;
+  color: #0A4D46;
+}
+
+.pin-tone-blue {
+  background-color: #EBF2FE;
+  border-color: #B8D0FA;
+  color: #1E40AF;
+}
+
+.checkin-modal-meta {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-primary-dark);
+  margin-bottom: 10px;
 }
 </style>

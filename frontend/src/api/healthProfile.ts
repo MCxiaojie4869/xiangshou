@@ -1,5 +1,6 @@
 import { request } from "@/api/request";
 import type {
+  EmergencyCardOut,
   HealthProfileCreatePayload,
   HealthProfileOut,
   HealthProfileUpdatePayload,
@@ -39,5 +40,14 @@ export function deleteHealthProfileApi(
   return request<{ message: string }>({
     url: `/api/health-profiles/${profileId}`,
     method: "DELETE",
+  });
+}
+
+export function getEmergencyCardApi(
+  profileId: number,
+): Promise<EmergencyCardOut> {
+  return request<EmergencyCardOut>({
+    url: `/api/health-profiles/${profileId}/emergency-card`,
+    method: "GET",
   });
 }

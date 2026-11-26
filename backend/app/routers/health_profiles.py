@@ -1,14 +1,21 @@
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import case, select
-from sqlalchemy.orm import Session
+from sqlalchemy import case, or_, select
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.database import get_db
+from app.models.batch import Batch
+from app.models.family import Family
 from app.models.health_profile import HealthProfile
+from app.models.medication_plan import MedicationCheckin, MedicationPlan
+from app.models.usage_log import UsageLog
 from app.models.user import User
 from app.schemas.health_profile import (
+    EmergencyCardOut,
+    EmergencyPlanItem,
+    EmergencyRecentIntakeItem,
     HealthProfileCreateRequest,
     HealthProfileOut,
     HealthProfileUpdateRequest,
@@ -213,3 +220,197 @@ def delete_managed_health_profile(
     db.delete(profile)
     db.commit()
     return {"message": "健康档案已删除"}
+
+
+def _compute_age_years(birth_date: date | None, ref_today: date) -> int | None:
+    if birth_date is None or birth_date > ref_today:
+        return None
+    years = ref_today.year - birth_date.year
+    if (ref_today.month, ref_today.day) < (birth_date.month, birth_date.day):
+        years -= 1
+    return max(0, years)
+
+
+def _format_qty(value: float) -> str:
+    if float(value).is_integer():
+        return str(int(value))
+    return f"{value:g}"
+
+
+@router.get("/{profile_id}/emergency-card", response_model=EmergencyCardOut)
+def get_emergency_card(
+    profile_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> EmergencyCardOut:
+    """Aggregate allergies, chronic conditions, routine plans, and 7-day intakes for ER visits."""
+    profile = db.scalar(
+        select(HealthProfile).where(
+            HealthProfile.id == profile_id,
+            HealthProfile.family_id == current_user.family_id,
+        )
+    )
+    if profile is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="健康档案不存在")
+
+    family = db.get(Family, current_user.family_id)
+    family_name = family.name if family is not None else "家庭药箱"
+    now_dt = datetime.now()
+    today = now_dt.date()
+    profile_out = serialize_health_profile(profile)
+    age_years = _compute_age_years(profile.birth_date, today)
+
+    plan_match = [
+        MedicationPlan.patient_profile_id == profile.id,
+        (MedicationPlan.patient_profile_id.is_(None))
+        & (MedicationPlan.patient_name == profile.name),
+    ]
+    if profile.user_id is not None:
+        plan_match.append(
+            (MedicationPlan.patient_profile_id.is_(None))
+            & (MedicationPlan.patient_name.is_(None))
+            & (MedicationPlan.created_by == profile.user_id)
+        )
+
+    plans = list(
+        db.scalars(
+            select(MedicationPlan)
+            .options(selectinload(MedicationPlan.medicine))
+            .where(
+                MedicationPlan.family_id == current_user.family_id,
+                MedicationPlan.is_active.is_(True),
+                or_(*plan_match),
+            )
+            .order_by(MedicationPlan.time_slot.asc(), MedicationPlan.id.asc())
+        ).all()
+    )
+
+    plan_ids = [p.id for p in plans]
+    checked_today_ids: set[int] = set()
+    if plan_ids:
+        checked_today_ids = set(
+            db.scalars(
+                select(MedicationCheckin.plan_id).where(
+                    MedicationCheckin.plan_id.in_(plan_ids),
+                    MedicationCheckin.checkin_date == today,
+                )
+            ).all()
+        )
+
+    active_plans = [
+        EmergencyPlanItem(
+            plan_id=p.id,
+            med_id=p.med_id,
+            medicine_name=p.medicine.name if p.medicine is not None else p.title,
+            category=p.medicine.category if p.medicine is not None else "常规用药",
+            dose_amount=p.dose_amount,
+            dose_unit=p.dose_unit,
+            time_slot=p.time_slot,
+            frequency=p.frequency,
+            note=p.note,
+            checked_in_today=p.id in checked_today_ids,
+        )
+        for p in plans
+    ]
+
+    log_match = [
+        UsageLog.patient_profile_id == profile.id,
+        (UsageLog.patient_profile_id.is_(None)) & (UsageLog.patient_name == profile.name),
+    ]
+    if profile.user_id is not None:
+        log_match.append(
+            (UsageLog.patient_profile_id.is_(None))
+            & (UsageLog.patient_name.is_(None))
+            & (UsageLog.user_id == profile.user_id)
+        )
+
+    cutoff = now_dt - timedelta(days=7)
+    logs = list(
+        db.scalars(
+            select(UsageLog)
+            .options(joinedload(UsageLog.batch).joinedload(Batch.medicine))
+            .where(
+                UsageLog.family_id == current_user.family_id,
+                UsageLog.action_type == "OUT_FEFO",
+                UsageLog.created_at >= cutoff,
+                or_(*log_match),
+            )
+            .order_by(UsageLog.created_at.desc(), UsageLog.id.desc())
+            .limit(20)
+        ).all()
+    )
+
+    recent_intakes: list[EmergencyRecentIntakeItem] = []
+    for log in logs:
+        batch = log.batch
+        med = batch.medicine if batch is not None else None
+        recent_intakes.append(
+            EmergencyRecentIntakeItem(
+                log_id=log.id,
+                med_id=med.id if med is not None else None,
+                medicine_name=med.name if med is not None else "已删除药品",
+                category=med.category if med is not None else None,
+                amount=round(abs(log.delta), 4),
+                unit=batch.unit if batch is not None else "份",
+                note=log.note,
+                taken_at=log.created_at,
+            )
+        )
+
+    info_parts = [f"{profile_out.name}（{profile_out.relation}·{profile_out.age_group}"]
+    if profile_out.gender:
+        info_parts[0] += f"·{profile_out.gender}"
+    if age_years is not None:
+        info_parts[0] += f"·{age_years}岁"
+    info_parts[0] += "）"
+
+    allergy_line = (
+        "、".join(profile_out.allergies) if profile_out.allergies else "无已知记录"
+    )
+    chronic_parts: list[str] = []
+    if profile_out.chronic_conditions:
+        chronic_parts.append("、".join(profile_out.chronic_conditions))
+    if profile_out.special_status and profile_out.special_status != "无特殊":
+        chronic_parts.append(f"特殊提醒：{profile_out.special_status}")
+    if profile_out.notes:
+        chronic_parts.append(f"备注：{profile_out.notes}")
+    chronic_line = "；".join(chronic_parts) if chronic_parts else "暂无记录"
+
+    plan_lines = (
+        [
+            f"- {p.time_slot} {p.medicine_name}（每次{_format_qty(p.dose_amount)}{p.dose_unit}，{p.frequency}{'，今日已服' if p.checked_in_today else ''}）"
+            for p in active_plans
+        ]
+        if active_plans
+        else ["- 暂无常规在服计划"]
+    )
+    intake_lines = (
+        [
+            f"- {item.taken_at.strftime('%m-%d %H:%M')} {item.medicine_name} {_format_qty(item.amount)}{item.unit}{f'（{item.note}）' if item.note else ''}"
+            for item in recent_intakes
+        ]
+        if recent_intakes
+        else ["- 近 7 天无出库服药记录"]
+    )
+
+    copy_lines = [
+        f"【箱守 · 就医速览急救卡】（{now_dt.strftime('%Y-%m-%d %H:%M')}）",
+        f"患者：{info_parts[0]} | 家庭：{family_name}",
+        f"【重点！药物过敏史】：{allergy_line}",
+        f"【慢病 / 特殊状况】：{chronic_line}",
+        "【常规在服药计划】：",
+        *plan_lines,
+        "【近 7 天实际服药记录】：",
+        *intake_lines,
+        "（以上由箱守家庭智能药箱自动汇总，仅供参考，请向接诊医师核实）",
+    ]
+
+    return EmergencyCardOut(
+        generated_at=now_dt,
+        family_name=family_name,
+        profile=profile_out,
+        age_years=age_years,
+        active_plans=active_plans,
+        recent_intakes_7d=recent_intakes,
+        copy_text="\n".join(copy_lines),
+    )

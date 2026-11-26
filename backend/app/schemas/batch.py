@@ -92,3 +92,43 @@ class BatchOut(BaseModel):
     effective_expire_date: date
     remaining_days: int
     created_at: datetime
+
+
+class ExpiredBatchItemOut(BaseModel):
+    """In-stock expired batch entry queued for one-click bulk cleanup."""
+
+    batch_id: int
+    med_id: int
+    medicine_name: str
+    category: str
+    location: str
+    image_url: str | None = None
+    qty: float
+    unit: str
+    effective_expire_date: date
+    expired_days: int
+    is_opened: bool = False
+
+
+class BatchBulkDiscardRequest(BaseModel):
+    """Payload to bulk-discard multiple expired batches atomically."""
+
+    batch_ids: list[int] = Field(min_length=1, max_length=100)
+    note: str | None = Field(default=None, max_length=255)
+
+    @field_validator("note", mode="before")
+    @classmethod
+    def strip_bulk_note(cls, value: str | None) -> str | None:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
+
+class BatchBulkDiscardResponse(BaseModel):
+    """Summary of a completed bulk-discard cleanup action."""
+
+    discarded_count: int
+    discarded_batch_ids: list[int]
+    skipped_count: int
+    message: str

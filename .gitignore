@@ -12,6 +12,7 @@ backend/*.db
 backend/*.db-journal
 backend/*.db-wal
 backend/*.db-shm
+backend/uploads/
 
 # Frontend & OS artifacts
 node_modules/

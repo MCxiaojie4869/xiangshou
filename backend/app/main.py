@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
@@ -17,6 +18,7 @@ from app.routers import (
     plans,
     recognize,
 )
+from app.services.media_storage import UPLOADS_ROOT, ensure_upload_dirs
 from app.services.scheduler import start_scheduler, stop_scheduler
 
 ALLOWED_METHOD_OVERRIDES = {"PATCH", "PUT", "DELETE"}
@@ -42,6 +44,7 @@ class HTTPMethodOverrideMiddleware:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Initialize database tables and APScheduler daily expiry job on startup."""
+    ensure_upload_dirs()
     init_db()
     start_scheduler()
     try:
@@ -49,6 +52,8 @@ async def lifespan(_app: FastAPI):
     finally:
         stop_scheduler()
 
+
+ensure_upload_dirs()
 
 app = FastAPI(
     title="箱守（XiangShou）家庭智能药箱管理系统 API",
@@ -88,6 +93,7 @@ app.include_router(catalog.router)
 app.include_router(recognize.router)
 app.include_router(ai.router)
 app.include_router(plans.router)
+app.mount("/uploads", StaticFiles(directory=str(UPLOADS_ROOT)), name="uploads")
 
 
 @app.get("/health", tags=["Health"])

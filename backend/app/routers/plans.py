@@ -23,6 +23,7 @@ from app.schemas import (
     TodayPlansSummaryOut,
 )
 from app.security import get_current_user
+from app.routers.medicines import parse_photo_annotations
 from app.services.expiry_engine import STATUS_EXPIRED, compute_expiry_info
 from app.services.fefo_service import execute_fefo_take
 
@@ -118,6 +119,8 @@ def _serialize_plan(
         medicine_location=med.location,
         medicine_available_qty=available_qty,
         medicine_unit=unit,
+        medicine_image_url=med.image_url,
+        medicine_photo_annotations=parse_photo_annotations(med.photo_annotations),
         patient_profile_id=plan.patient_profile_id,
         patient_name=plan.patient_name,
         title=plan.title,

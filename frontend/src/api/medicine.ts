@@ -1,9 +1,11 @@
 import { request } from "@/api/request";
 import type {
+  CabinetAnalyticsOut,
   DashboardStatsOut,
   MedicineCreatePayload,
   MedicineDetailOut,
   MedicineListItem,
+  MedicinePhotoUpdatePayload,
   MedicineUpdatePayload,
   RestockItemOut,
   TakeMedicinePayload,
@@ -28,6 +30,13 @@ export function getDashboardApi(): Promise<DashboardStatsOut> {
 export function getRestockListApi(): Promise<RestockItemOut[]> {
   return request<RestockItemOut[]>({
     url: "/api/medicines/restock",
+    method: "GET",
+  });
+}
+
+export function getCabinetAnalyticsApi(): Promise<CabinetAnalyticsOut> {
+  return request<CabinetAnalyticsOut>({
+    url: "/api/medicines/analytics",
     method: "GET",
   });
 }
@@ -90,6 +99,27 @@ export function takeMedicineApi(
   return request<TakeMedicineResponse>({
     url: `/api/medicines/${medId}/take`,
     method: "POST",
+    data: payload,
+  });
+}
+
+export function uploadMedicinePhotoApi(
+  imageBase64: string,
+): Promise<{ image_url: string }> {
+  return request<{ image_url: string }>({
+    url: "/api/medicines/upload-photo",
+    method: "POST",
+    data: { image_base64: imageBase64 },
+  });
+}
+
+export function updateMedicinePhotoApi(
+  medId: number,
+  payload: MedicinePhotoUpdatePayload,
+): Promise<MedicineDetailOut> {
+  return request<MedicineDetailOut>({
+    url: `/api/medicines/${medId}/photo`,
+    method: "PUT",
     data: payload,
   });
 }

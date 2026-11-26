@@ -6,6 +6,21 @@ export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"
 ).replace(/\/+$/, "");
 
+export function resolveMediaUrl(url: string | null | undefined): string {
+  const cleaned = (url || "").trim();
+  if (!cleaned) return "";
+  if (
+    cleaned.startsWith("http://") ||
+    cleaned.startsWith("https://") ||
+    cleaned.startsWith("data:") ||
+    cleaned.startsWith("blob:") ||
+    cleaned.startsWith("/static/")
+  ) {
+    return cleaned;
+  }
+  return cleaned.startsWith("/") ? `${API_BASE_URL}${cleaned}` : `${API_BASE_URL}/${cleaned}`;
+}
+
 let isRedirectingToLogin = false;
 let refreshPromise: Promise<string | null> | null = null;
 

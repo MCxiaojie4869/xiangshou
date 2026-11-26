@@ -2,16 +2,22 @@
 import { computed, onUnmounted, reactive, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { addBatchApi } from "@/api/batch";
-import { createMedicineApi } from "@/api/medicine";
+import {
+  createMedicineApi,
+  updateMedicinePhotoApi,
+  uploadMedicinePhotoApi,
+} from "@/api/medicine";
 import { recognizeBoxApi } from "@/api/recognize";
 import type {
   CatalogCandidateOut,
   ConfidenceLevel,
+  PhotoAnnotationItem,
   TargetGroup,
 } from "@/api/types";
 import AiScanOverlay from "@/components/AiScanOverlay.vue";
 import CandidateSelector from "@/components/CandidateSelector.vue";
 import EmptyState from "@/components/EmptyState.vue";
+import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
 import { useRecognizeStore } from "@/stores/recognize";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
@@ -34,6 +40,10 @@ const uiStore = useUiStore();
 const ready = ref(false);
 const showRawOcr = ref(false);
 const submitting = ref(false);
+const saveCoverPhoto = ref(true);
+const coverPhotoIndex = ref(0);
+const showPinAnnotator = ref(false);
+const draftAnnotations = ref<PhotoAnnotationItem[]>([]);
 const supplementOcrText = ref("");
 const supplementing = ref(false);
 const supElapsed = ref(0);
@@ -138,6 +148,19 @@ const previewPhotos = computed<string[]>(() => {
   return recognizeStore.previewImage ? [recognizeStore.previewImage] : [];
 });
 
+const realPreviewPhotos = computed<string[]>(() =>
+  previewPhotos.value.filter(
+    (src) => Boolean(src) && !src.startsWith("data:image/svg+xml"),
+  ),
+);
+
+const selectedCoverPhoto = computed<string>(
+  () =>
+    realPreviewPhotos.value[coverPhotoIndex.value] ||
+    realPreviewPhotos.value[0] ||
+    "",
+);
+
 const hasMissingKeyFields = computed<boolean>(
   () =>
     !form.expireDate.trim() ||
@@ -208,6 +231,11 @@ onShow(async () => {
 });
 
 function hydrateFromStore(): void {
+  saveCoverPhoto.value = true;
+  coverPhotoIndex.value = 0;
+  showPinAnnotator.value = false;
+  draftAnnotations.value = [];
+
   if (recognizeStore.recognizeResult) {
     const res = recognizeStore.recognizeResult;
     const f = res.fields;
@@ -517,6 +545,17 @@ async function handleConfirmSubmit(): Promise<void> {
 
   submitting.value = true;
   try {
+    let uploadedPhotoUrl: string | null = null;
+    if (saveCoverPhoto.value && selectedCoverPhoto.value) {
+      const compactCover = await compressImageToBase64(
+        selectedCoverPhoto.value,
+        800,
+        0.78,
+      );
+      const upRes = await uploadMedicinePhotoApi(compactCover);
+      uploadedPhotoUrl = upRes.image_url;
+    }
+
     let targetMedId = matchedFamilyMedId.value;
     const batchPayload = {
       qty,
@@ -533,6 +572,12 @@ async function handleConfirmSubmit(): Promise<void> {
 
     if (appendToExisting.value && targetMedId) {
       await addBatchApi(targetMedId, batchPayload);
+      if (uploadedPhotoUrl) {
+        await updateMedicinePhotoApi(targetMedId, {
+          image_url: uploadedPhotoUrl,
+          photo_annotations: draftAnnotations.value,
+        });
+      }
     } else {
       const created = await createMedicineApi({
         name: form.name.trim(),
@@ -542,6 +587,8 @@ async function handleConfirmSubmit(): Promise<void> {
         location: form.location.trim() || "客厅药箱",
         target_group: form.targetGroup,
         min_stock: Math.max(0, Math.floor(Number(form.minStock) || 1)),
+        image_url: uploadedPhotoUrl,
+        photo_annotations: uploadedPhotoUrl ? draftAnnotations.value : [],
         initial_batch: batchPayload,
       });
       targetMedId = created.id;
@@ -637,6 +684,58 @@ async function handleConfirmSubmit(): Promise<void> {
             {{ showRawOcr ? "收起药盒 OCR 原始文字 ▲" : "展开查看药盒 OCR 原始文字 ▼" }}
           </text>
           <text v-if="showRawOcr" class="ocr-text">{{ rawOcrText }}</text>
+        </view>
+
+        <!-- 实物图沉淀与提前打标 -->
+        <view v-if="realPreviewPhotos.length > 0" class="cover-pin-box">
+          <view class="cover-toggle-row" @click="saveCoverPhoto = !saveCoverPhoto">
+            <view class="cover-toggle-info">
+              <text class="cover-toggle-title">保存实拍图为药品实物照</text>
+              <text class="cover-toggle-sub">取药打卡时可直接对照确认，防止拿错</text>
+            </view>
+            <text class="toggle-pill" :class="{ 'is-on': saveCoverPhoto }">
+              {{ saveCoverPhoto ? "已开启" : "不保存" }}
+            </text>
+          </view>
+
+          <view
+            v-if="saveCoverPhoto && realPreviewPhotos.length > 1"
+            class="cover-pick-row"
+          >
+            <text class="cover-pick-label">选用封面：</text>
+            <text
+              v-for="(p, idx) in realPreviewPhotos"
+              :key="idx"
+              class="select-chip"
+              :class="{ 'is-active': coverPhotoIndex === idx }"
+              @click="coverPhotoIndex = idx"
+            >
+              图 {{ idx + 1 }}
+            </text>
+          </view>
+
+          <view v-if="saveCoverPhoto && selectedCoverPhoto" class="cover-pin-wrap">
+            <button
+              class="btn-outline pin-expand-btn xs-pressable"
+              @click="showPinAnnotator = !showPinAnnotator"
+            >
+              {{
+                showPinAnnotator
+                  ? `收起图上打标（已标 ${draftAnnotations.length} 个）`
+                  : draftAnnotations.length > 0
+                    ? `📌 编辑图上标记（已标 ${draftAnnotations.length} 个）`
+                    : "📌 在图上提前打标记（可选）"
+              }}
+            </button>
+            <MedicinePhotoAnnotator
+              v-if="showPinAnnotator"
+              :image-url="selectedCoverPhoto"
+              :annotations="draftAnnotations"
+              :editable="true"
+              :show-zoom="false"
+              @update:annotations="draftAnnotations = $event"
+            />
+          </view>
         </view>
       </view>
 
@@ -1407,5 +1506,69 @@ async function handleConfirmSubmit(): Promise<void> {
   height: 48px;
   line-height: 48px;
   font-size: 17px;
+}
+
+.cover-pin-box {
+  border-top: 1px solid #EEF3F1;
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cover-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background-color: #F4FAF8;
+  border: 1px solid #D3EAE4;
+  border-radius: 10px;
+  padding: 9px 11px;
+  cursor: pointer;
+}
+
+.cover-toggle-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.cover-toggle-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.cover-toggle-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.cover-pick-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cover-pick-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.cover-pin-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pin-expand-btn {
+  width: 100%;
+  height: 36px;
+  line-height: 34px;
+  font-size: 12px;
 }
 </style>

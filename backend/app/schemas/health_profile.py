@@ -141,3 +141,43 @@ class HealthProfileUpdateRequest(BaseModel):
         if value is None:
             return None
         return _clean_tag_list(value)
+
+
+class EmergencyPlanItem(BaseModel):
+    """Routine active medication plan entry formatted for emergency care."""
+
+    plan_id: int
+    med_id: int
+    medicine_name: str
+    category: str
+    dose_amount: float
+    dose_unit: str
+    time_slot: str
+    frequency: str
+    note: str | None = None
+    checked_in_today: bool = False
+
+
+class EmergencyRecentIntakeItem(BaseModel):
+    """Recent 7-day actual medication intake entry for a member."""
+
+    log_id: int
+    med_id: int | None = None
+    medicine_name: str
+    category: str | None = None
+    amount: float
+    unit: str
+    note: str | None = None
+    taken_at: datetime
+
+
+class EmergencyCardOut(BaseModel):
+    """One-tap emergency medical summary card combining allergies, chronic meds, and 7d intakes."""
+
+    generated_at: datetime
+    family_name: str
+    profile: HealthProfileOut
+    age_years: int | None = None
+    active_plans: list[EmergencyPlanItem]
+    recent_intakes_7d: list[EmergencyRecentIntakeItem]
+    copy_text: str

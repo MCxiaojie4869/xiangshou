@@ -3,6 +3,9 @@ import type {
   FamilyDetailOut,
   JoinFamilyPayload,
   LeaveFamilyPayload,
+  LocationPhotoOut,
+  LocationPhotoUpsertPayload,
+  SystemStatusOut,
   TransferAdminPayload,
   UpdateFamilyPayload,
 } from "@/api/types";
@@ -61,5 +64,49 @@ export function updateFamilyApi(payload: UpdateFamilyPayload): Promise<FamilyDet
     url: "/api/family",
     method: "PATCH",
     data: payload,
+  });
+}
+
+export function getSystemStatusApi(): Promise<SystemStatusOut> {
+  return request<SystemStatusOut>({
+    url: "/api/family/system-status",
+    method: "GET",
+  });
+}
+
+export function updateFamilyPreferencesApi(
+  warningDays: number,
+): Promise<SystemStatusOut> {
+  return request<SystemStatusOut>({
+    url: "/api/family/preferences",
+    method: "PUT",
+    data: { warning_days: warningDays },
+  });
+}
+
+export function listLocationPhotosApi(): Promise<LocationPhotoOut[]> {
+  return request<LocationPhotoOut[]>({
+    url: "/api/family/location-photos",
+    method: "GET",
+  });
+}
+
+export function upsertLocationPhotoApi(
+  payload: LocationPhotoUpsertPayload,
+): Promise<LocationPhotoOut> {
+  return request<LocationPhotoOut>({
+    url: "/api/family/location-photos",
+    method: "PUT",
+    data: payload,
+  });
+}
+
+export function deleteLocationPhotoApi(
+  locationName: string,
+): Promise<{ message: string }> {
+  return request<{ message: string }>({
+    url: "/api/family/location-photos",
+    method: "DELETE",
+    params: { location_name: locationName },
   });
 }

@@ -3,11 +3,12 @@ from datetime import date, datetime
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
 from app.database import SessionLocal
 from app.models.batch import Batch
+from app.models.family import Family
 from app.services.expiry_engine import (
     STATUS_EXPIRED,
     STATUS_SAFE,
@@ -41,10 +42,23 @@ def scan_and_refresh_all_batches(
     }
 
     try:
-        batches = list(session.scalars(select(Batch)).all())
+        family_thresholds = {
+            f.id: int(f.warning_days or 90)
+            for f in session.scalars(select(Family)).all()
+        }
+        batches = list(
+            session.scalars(select(Batch).options(joinedload(Batch.medicine))).all()
+        )
         for batch in batches:
             scanned_batches += 1
-            _, _, new_status, changed = sync_batch_status(batch, today=today)
+            warning_days = (
+                family_thresholds.get(batch.medicine.family_id, 90)
+                if batch.medicine is not None
+                else 90
+            )
+            _, _, new_status, changed = sync_batch_status(
+                batch, today=today, warning_days=warning_days
+            )
             if changed:
                 updated_batches += 1
             if new_status in status_summary:

@@ -6,11 +6,13 @@ import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import { useMedicineStore } from "@/stores/medicine";
 import { useUserStore } from "@/stores/user";
 import { formatDateTime } from "@/utils/format";
+import { goHomeFallback, shouldShowHomeFallback } from "@/utils/nav";
 
 const userStore = useUserStore();
 const medicineStore = useMedicineStore();
 
 const ready = ref(false);
+const showHomeFallback = ref(false);
 const loadingLogs = ref(false);
 const loginLogs = ref<LoginLogOut[]>([]);
 
@@ -46,6 +48,7 @@ const METHOD_LABEL: Record<string, string> = {
 onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
+  showHomeFallback.value = shouldShowHomeFallback();
   ready.value = true;
   loadingLogs.value = true;
   try {
@@ -177,25 +180,25 @@ async function confirmDeactivate(): Promise<void> {
   }
 }
 
-function goBackHub(): void {
-  uni.navigateBack({
-    fail: () => {
-      uni.reLaunch({ url: "/pages/family/index" });
-    },
-  });
-}
 </script>
 
 <template>
   <view v-if="ready" class="page-shell sec-page">
-    <view class="nav-back-row" @click="goBackHub">
-      <text class="nav-back-text">‹ 返回我的与家庭</text>
-      <text class="nav-id-text">@{{ userStore.user?.username }}</text>
+    <view v-if="showHomeFallback" class="nav-back-row">
+      <text
+        class="nav-back-text"
+        @click="goHomeFallback('/pages/family/index')"
+      >
+        ⌂ 返回我的与家庭
+      </text>
     </view>
 
     <!-- 账号绑定状态 -->
     <view class="card sec-card xs-fade-up">
-      <text class="section-title">账号安全与绑定</text>
+      <view style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px">
+        <text class="section-title" style="margin-bottom: 0">账号安全与绑定</text>
+        <text class="nav-id-text">@{{ userStore.user?.username }}</text>
+      </view>
       <text class="section-sub">
         已启用双凭证无感续期（Access + Refresh Token）与连续 5 次密码错误防暴力锁定保护
       </text>

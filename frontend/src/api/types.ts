@@ -53,23 +53,35 @@ export interface TokenResponse {
   user: UserOut;
 }
 
+export interface CaptchaResponse {
+  captcha_id: string;
+  image_base64: string;
+  expires_in: number;
+}
+
 export interface RegisterPayload {
-  username: string;
+  phone: string;
   password: string;
+  username?: string;
   nickname?: string;
-  phone?: string;
   email?: string;
   relation_label?: string;
+  captcha_id?: string;
+  captcha_code?: string;
 }
 
 export interface LoginPayload {
   username: string;
   password: string;
+  captcha_id?: string;
+  captcha_code?: string;
 }
 
 export interface SendCodePayload {
   target: string;
   purpose: "login" | "reset_password" | "bind_contact";
+  captcha_id?: string;
+  captcha_code?: string;
 }
 
 export interface SendCodeResponse {
@@ -648,6 +660,7 @@ export interface EmergencyPlanItem {
   med_id: number;
   medicine_name: string;
   category: string;
+  image_url?: string | null;
   dose_amount: number;
   dose_unit: string;
   time_slot: string;
@@ -661,6 +674,7 @@ export interface EmergencyRecentIntakeItem {
   med_id: number | null;
   medicine_name: string;
   category: string | null;
+  image_url?: string | null;
   amount: number;
   unit: string;
   note: string | null;

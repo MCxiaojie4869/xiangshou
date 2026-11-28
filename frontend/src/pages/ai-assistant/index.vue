@@ -28,6 +28,7 @@ import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import { formatQty } from "@/utils/format";
 import { compressImageToBase64 } from "@/utils/image";
+import { goHomeFallback, shouldShowHomeFallback } from "@/utils/nav";
 
 const userStore = useUserStore();
 const uiStore = useUiStore();
@@ -58,6 +59,7 @@ const MOCK_LEAFLET_PRESETS = [
 ];
 
 const ready = ref(false);
+const showHomeFallback = ref(false);
 const activeTab = ref<AiTab>("chat");
 const profiles = ref<HealthProfileOut[]>([]);
 const medicines = ref<MedicineListItem[]>([]);
@@ -170,6 +172,7 @@ onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
   uiStore.hydrate();
+  showHomeFallback.value = shouldShowHomeFallback();
   ready.value = true;
   try {
     const [hpList, medList, plansRes] = await Promise.all([
@@ -191,14 +194,6 @@ function switchTab(tab: AiTab): void {
 
 function goDetail(medId: number): void {
   uni.navigateTo({ url: `/pages/medicine-detail/index?id=${medId}` });
-}
-
-function goBack(): void {
-  uni.navigateBack({
-    fail: () => {
-      uni.reLaunch({ url: "/pages/home/index" });
-    },
-  });
 }
 
 function markLeafletSavedInList(medId: number | null): void {
@@ -418,8 +413,15 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
     class="page-shell ai-page"
     :class="{ 'is-care-mode': uiStore.careMode }"
   >
-    <view class="top-bar" @click="goBack">
-      <text class="back-link">‹ 返回首页</text>
+    <view class="top-bar">
+      <text
+        v-if="showHomeFallback"
+        class="back-link"
+        @click="goHomeFallback()"
+      >
+        ⌂ 回首页
+      </text>
+      <text v-else class="top-caption">结合实时库存与健康档案</text>
       <text class="top-tag">千问视觉 + DeepSeek 协同</text>
     </view>
 
@@ -1011,13 +1013,19 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 10px;
-  cursor: pointer;
 }
 
 .back-link {
   font-size: 13px;
   font-weight: 700;
   color: var(--color-primary-dark);
+  cursor: pointer;
+}
+
+.top-caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .top-tag {

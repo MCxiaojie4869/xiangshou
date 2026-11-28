@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
+import { computed, onUnmounted, reactive, ref } from "vue";
 import { onLoad, onShow } from "@dcloudio/uni-app";
 import { addBatchApi } from "@/api/batch";
+import { searchCatalogApi } from "@/api/catalog";
+import { listLocationPhotosApi } from "@/api/family";
 import {
   createMedicineApi,
   getMedicineDetailApi,
@@ -9,9 +11,20 @@ import {
   uploadMedicinePhotoApi,
 } from "@/api/medicine";
 import { resolveMediaUrl } from "@/api/request";
-import type { MedicineDetailOut, PhotoAnnotationItem, TargetGroup } from "@/api/types";
+import type {
+  CatalogCandidateOut,
+  LocationPhotoOut,
+  MedicineDetailOut,
+  PhotoAnnotationItem,
+  TargetGroup,
+} from "@/api/types";
+import MedicineAvatar from "@/components/MedicineAvatar.vue";
 import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
+import OptionPickerModal, {
+  type PickerOptionItem,
+} from "@/components/OptionPickerModal.vue";
 import { useMedicineStore } from "@/stores/medicine";
+import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import {
   OPEN_SHELF_PRESETS,
@@ -21,12 +34,15 @@ import {
   TARGET_GROUPS,
   addDaysIso,
   computePreviewEffectiveDate,
+  formatQty,
   getTodayIso,
 } from "@/utils/format";
 import { compressImageToBase64 } from "@/utils/image";
+import { getCategoryIcon } from "@/utils/safetyGuides";
 
 const userStore = useUserStore();
 const medicineStore = useMedicineStore();
+const uiStore = useUiStore();
 
 type FormMode = "create" | "edit" | "batch";
 
@@ -42,6 +58,17 @@ const pendingPhotoBase64 = ref("");
 const savedImageUrl = ref<string | null>(null);
 const photoCleared = ref(false);
 const photoAnnotations = ref<PhotoAnnotationItem[]>([]);
+const showPhotoAnnotator = ref(false);
+
+const locationPhotos = ref<LocationPhotoOut[]>([]);
+const showCategoryPicker = ref(false);
+const showLocationPicker = ref(false);
+const showUnitPicker = ref(false);
+const showMoreFields = ref(false);
+
+const catalogSuggestions = ref<CatalogCandidateOut[]>([]);
+const showCatalogDropdown = ref(false);
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
 const medForm = reactive({
   name: "",
@@ -76,17 +103,31 @@ const previewEffectiveDate = computed(() => {
 
 const submitButtonText = computed(() => {
   if (submitting.value) return "提交中...";
-  if (mode.value === "edit") return "保存药品档案";
-  if (mode.value === "batch") return "确认补录新批次";
+  if (mode.value === "edit") return "保存档案修改";
+  if (mode.value === "batch") return "确认补录批次";
   return includeInitialBatch.value ? "保存档案并入库" : "仅保存药品档案";
 });
 
-const locationChipOptions = computed<string[]>(() => {
+const submitSummaryText = computed(() => {
+  if (mode.value === "edit") {
+    return `${medForm.location || "客厅药箱"} · 预警线 ${medForm.minStock || "1"}`;
+  }
+  if (mode.value === "batch") {
+    return `补录 ${batchForm.qty || "1"} ${batchForm.unit || "盒"} · ${batchForm.expireDate}`;
+  }
+  if (!includeInitialBatch.value) {
+    return `仅建档 · ${medForm.location || "客厅药箱"}`;
+  }
+  return `首批 ${batchForm.qty || "1"} ${batchForm.unit || "盒"} · 至 ${batchForm.expireDate}`;
+});
+
+const locationOptions = computed<string[]>(() => {
   const seen = new Set<string>();
   const ordered: string[] = [];
   for (const loc of [
     ...PRESET_LOCATIONS,
     ...(medicineStore.dashboard?.locations || []),
+    ...locationPhotos.value.map((p) => p.location_name),
     medForm.location,
   ]) {
     const clean = (loc || "").trim();
@@ -96,6 +137,63 @@ const locationChipOptions = computed<string[]>(() => {
     }
   }
   return ordered;
+});
+
+function hasPhotoForLocation(loc: string): boolean {
+  return locationPhotos.value.some((p) => p.location_name === loc);
+}
+
+const categoryPickerOptions = computed<PickerOptionItem[]>(() =>
+  PRESET_CATEGORIES.map((cat) => ({
+    value: cat,
+    label: cat,
+    icon: getCategoryIcon(cat),
+  })),
+);
+
+const locationPickerOptions = computed<PickerOptionItem[]>(() =>
+  locationOptions.value.map((loc) => ({
+    value: loc,
+    label: loc,
+    badge: hasPhotoForLocation(loc) ? "实景图" : undefined,
+  })),
+);
+
+const unitPickerOptions = computed<PickerOptionItem[]>(() =>
+  PRESET_UNITS.map((u) => ({
+    value: u,
+    label: u,
+  })),
+);
+
+const filledMoreFieldsCount = computed(() => {
+  let count = 0;
+  if (mode.value !== "batch" && medForm.barcode.trim()) count += 1;
+  if (mode.value !== "batch" && medForm.approvalNumber.trim()) count += 1;
+  if (
+    (mode.value === "batch" || (mode.value === "create" && includeInitialBatch.value)) &&
+    batchForm.note.trim()
+  ) {
+    count += 1;
+  }
+  return count;
+});
+
+const moreFieldsSummary = computed(() => {
+  const parts: string[] = [];
+  if (mode.value !== "batch" && medForm.barcode.trim()) {
+    parts.push(`条码 ${medForm.barcode.trim()}`);
+  }
+  if (mode.value !== "batch" && medForm.approvalNumber.trim()) {
+    parts.push(medForm.approvalNumber.trim());
+  }
+  if (
+    (mode.value === "batch" || (mode.value === "create" && includeInitialBatch.value)) &&
+    batchForm.note.trim()
+  ) {
+    parts.push("含备注");
+  }
+  return parts.join(" · ");
 });
 
 onLoad((options) => {
@@ -115,12 +213,22 @@ onLoad((options) => {
 onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
+  uiStore.hydrate();
   ready.value = true;
   if (!medicineStore.dashboard) {
     medicineStore.fetchDashboard().catch(() => undefined);
   }
+  listLocationPhotosApi()
+    .then((list) => {
+      locationPhotos.value = list;
+    })
+    .catch(() => undefined);
 
-  if ((mode.value === "edit" || mode.value === "batch") && medId.value > 0 && !prefilled.value) {
+  if (
+    (mode.value === "edit" || mode.value === "batch") &&
+    medId.value > 0 &&
+    !prefilled.value
+  ) {
     prefilled.value = true;
     try {
       const detail = await getMedicineDetailApi(medId.value);
@@ -135,7 +243,9 @@ onShow(async () => {
         medForm.approvalNumber = detail.approval_number || "";
         savedImageUrl.value = detail.image_url || null;
         photoPreview.value = resolveMediaUrl(detail.image_url);
-        photoAnnotations.value = (detail.photo_annotations || []).map((p) => ({ ...p }));
+        photoAnnotations.value = (detail.photo_annotations || []).map((p) => ({
+          ...p,
+        }));
         pendingPhotoBase64.value = "";
         photoCleared.value = false;
       } else if (mode.value === "batch" && detail.unit) {
@@ -146,6 +256,72 @@ onShow(async () => {
     }
   }
 });
+
+onUnmounted(() => {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+});
+
+function handleNameInput(): void {
+  if (mode.value !== "create") return;
+  const kw = medForm.name.trim();
+  if (searchTimer) clearTimeout(searchTimer);
+  if (kw.length < 2) {
+    catalogSuggestions.value = [];
+    showCatalogDropdown.value = false;
+    return;
+  }
+  searchTimer = setTimeout(async () => {
+    try {
+      const list = await searchCatalogApi(kw, 5);
+      catalogSuggestions.value = list;
+      showCatalogDropdown.value = list.length > 0;
+    } catch {
+      catalogSuggestions.value = [];
+      showCatalogDropdown.value = false;
+    }
+  }, 260);
+}
+
+function applyCatalogSuggestion(item: CatalogCandidateOut): void {
+  medForm.name = item.name;
+  medForm.category = item.category;
+  medForm.targetGroup = item.target_group;
+  if (item.barcode) medForm.barcode = item.barcode;
+  if (item.approval_number) medForm.approvalNumber = item.approval_number;
+  if (item.default_unit) batchForm.unit = item.default_unit;
+  if (item.default_open_shelf_days) {
+    batchForm.openShelfDays = String(item.default_open_shelf_days);
+  }
+  showCatalogDropdown.value = false;
+  uni.showToast({ title: `已按「${item.name}」自动填充档案`, icon: "none" });
+}
+
+function adjustMinStock(delta: number): void {
+  const cur = Math.floor(Number(medForm.minStock) || 0);
+  medForm.minStock = String(Math.max(0, cur + delta));
+}
+
+function adjustBatchQty(delta: number): void {
+  const cur = Number(batchForm.qty) || 0;
+  const next = Math.max(0.5, Math.round((cur + delta) * 100) / 100);
+  batchForm.qty = formatQty(next);
+}
+
+function applyQuickExpiry(months: number): void {
+  const now = new Date();
+  const targetMonth = now.getMonth() + months;
+  const day = now.getDate();
+  const base = new Date(now.getFullYear(), targetMonth, 1);
+  const lastDay = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
+  base.setDate(Math.min(day, lastDay));
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, "0");
+  const d = String(base.getDate()).padStart(2, "0");
+  batchForm.expireDate = `${y}-${m}-${d}`;
+}
 
 function onExpireDateChange(e: { detail: { value: string } }): void {
   batchForm.expireDate = e.detail.value;
@@ -193,6 +369,7 @@ function clearMedicinePhoto(): void {
   savedImageUrl.value = null;
   photoAnnotations.value = [];
   photoCleared.value = true;
+  showPhotoAnnotator.value = false;
 }
 
 function validateBatchFields(): boolean {
@@ -261,11 +438,11 @@ async function handleSubmit(): Promise<void> {
     return;
   }
   if (!medForm.category.trim()) {
-    uni.showToast({ title: "请填写或选择症状分类", icon: "none" });
+    uni.showToast({ title: "请选择症状分类", icon: "none" });
     return;
   }
   if (!medForm.location.trim()) {
-    uni.showToast({ title: "请填写或选择存放位置", icon: "none" });
+    uni.showToast({ title: "请选择存放位置", icon: "none" });
     return;
   }
   const minStock = Math.floor(Number(medForm.minStock));
@@ -340,27 +517,80 @@ async function handleSubmit(): Promise<void> {
 </script>
 
 <template>
-  <view v-if="ready" class="form-page">
-    <!-- 补录批次时顶部显示关联药品摘要 -->
-    <view v-if="mode === 'batch' && loadedMed" class="card target-med-card">
-      <text class="target-label">正在为以下药品补录新批号：</text>
-      <text class="target-name">{{ loadedMed.name }}</text>
-      <text class="target-meta">
-        {{ loadedMed.category }} · {{ loadedMed.location }} · 当前可用 {{ loadedMed.available_qty }} {{ loadedMed.unit || "" }}
-      </text>
+  <view
+    v-if="ready"
+    class="form-page"
+    :class="{ 'is-care-mode': uiStore.careMode }"
+  >
+    <!-- 补录批次顶部目标药品卡 -->
+    <view v-if="mode === 'batch' && loadedMed" class="card target-med-card xs-fade-up">
+      <MedicineAvatar
+        :image-url="loadedMed.image_url"
+        :category="loadedMed.category"
+        :pin-count="loadedMed.photo_annotations?.length || 0"
+        size="md"
+      />
+      <view class="target-info">
+        <text class="target-label">正在为以下药品补录新批号</text>
+        <text class="target-name">{{ loadedMed.name }}</text>
+        <text class="target-meta">
+          {{ loadedMed.category }} · 📍 {{ loadedMed.location }} · 可用 {{ formatQty(loadedMed.available_qty) }} {{ loadedMed.unit || "" }}
+        </text>
+      </view>
     </view>
 
-    <!-- 药品实物照片与图上标记（选填） -->
-    <view v-if="mode !== 'batch'" class="card form-card">
-      <view class="batch-header">
-        <text class="section-title">药品实物照片与图上标记（选填）</text>
-        <view v-if="photoPreview" class="photo-ops-row">
-          <text class="toggle-link" @click="chooseMedicinePhoto">更换照片</text>
-          <text class="photo-clear-link" @click="clearMedicinePhoto">清除</text>
+    <!-- 实时档案封面预览卡（录入 / 编辑共用） -->
+    <view
+      v-if="mode !== 'batch'"
+      class="card preview-hero-card xs-fade-up"
+      data-testid="form-preview-card"
+    >
+      <view class="preview-top-row">
+        <MedicineAvatar
+          :image-url="photoPreview || null"
+          :category="medForm.category"
+          :pin-count="photoAnnotations.length"
+          size="md"
+        />
+        <view class="preview-info">
+          <text class="preview-name">
+            {{ medForm.name.trim() || "未命名药品" }}
+          </text>
+          <view class="preview-tags">
+            <text class="preview-tag">{{ medForm.category }}</text>
+            <text class="preview-tag">📍 {{ medForm.location }}</text>
+            <text class="preview-tag">{{ medForm.targetGroup }}</text>
+          </view>
+        </view>
+        <view
+          class="photo-compact-btn xs-pressable"
+          data-testid="form-photo-btn"
+          @click="chooseMedicinePhoto"
+        >
+          <text class="photo-compact-text">
+            {{ photoPreview ? "更换照" : "📷 拍实物" }}
+          </text>
         </view>
       </view>
 
-      <view v-if="photoPreview" class="photo-annotator-box">
+      <!-- 已有实物照时提供可折叠图钉打标栏，告别半屏编辑器堵门 -->
+      <view v-if="photoPreview" class="photo-pin-bar">
+        <view
+          class="photo-pin-toggle"
+          data-testid="toggle-photo-annotator"
+          @click="showPhotoAnnotator = !showPhotoAnnotator"
+        >
+          <text class="photo-pin-title">
+            📌 药盒图上标记（已标 {{ photoAnnotations.length }} 处）
+          </text>
+          <text class="photo-pin-link">
+            {{ showPhotoAnnotator ? "收起标注 ▴" : "展开标注 ▾" }}
+          </text>
+        </view>
+        <text class="photo-remove-link" @click="clearMedicinePhoto">移除</text>
+      </view>
+
+      <view v-if="photoPreview && showPhotoAnnotator" class="annotator-drawer">
         <MedicinePhotoAnnotator
           :image-url="photoPreview"
           :annotations="photoAnnotations"
@@ -369,20 +599,11 @@ async function handleSubmit(): Promise<void> {
           @update:annotations="photoAnnotations = $event"
         />
       </view>
-      <view
-        v-else
-        class="photo-upload-box xs-pressable"
-        @click="chooseMedicinePhoto"
-      >
-        <text class="photo-upload-plus">+</text>
-        <text class="photo-upload-title">拍照 / 上传药品实物照</text>
-        <text class="photo-upload-sub">可将药盒手写标记拍进去，也支持在图上落点标注</text>
-      </view>
     </view>
 
-    <!-- 药品主档表单 -->
-    <view v-if="mode !== 'batch'" class="card form-card">
-      <text class="section-title">药品基础档案</text>
+    <!-- 药品核心档案 -->
+    <view v-if="mode !== 'batch'" class="card form-card xs-fade-up">
+      <text class="section-title">药品核心档案</text>
 
       <view class="field-group">
         <text class="field-label">药品名称 *</text>
@@ -390,147 +611,188 @@ async function handleSubmit(): Promise<void> {
           v-model="medForm.name"
           class="field-input"
           type="text"
-          placeholder="如：布洛芬缓释胶囊"
+          data-testid="med-name-input"
+          placeholder="输入药名（新建时自动联想 150 种常备药快填）"
+          @input="handleNameInput"
         />
-      </view>
-
-      <view class="field-group">
-        <text class="field-label">症状分类 *</text>
-        <input
-          v-model="medForm.category"
-          class="field-input"
-          type="text"
-          placeholder="输入或点击下方常用分类"
-        />
-        <view class="chip-grid">
-          <text
-            v-for="cat in PRESET_CATEGORIES"
-            :key="cat"
-            class="select-chip"
-            :class="{ 'is-active': medForm.category === cat }"
-            @click="medForm.category = cat"
+        <!-- 150 种标准药库快填联想 -->
+        <view
+          v-if="mode === 'create' && showCatalogDropdown && catalogSuggestions.length > 0"
+          class="catalog-suggest-box"
+          data-testid="catalog-suggest-list"
+        >
+          <view class="catalog-suggest-head">
+            <text class="catalog-suggest-tip">标准药库一键快填</text>
+            <text class="catalog-suggest-close" @click="showCatalogDropdown = false">
+              收起
+            </text>
+          </view>
+          <view
+            v-for="item in catalogSuggestions"
+            :key="item.id"
+            class="catalog-suggest-item xs-pressable"
+            :data-testid="`catalog-suggest-${item.id}`"
+            @click="applyCatalogSuggestion(item)"
           >
-            {{ cat }}
-          </text>
+            <view class="suggest-main">
+              <text class="suggest-name">{{ item.name }}</text>
+              <text class="suggest-meta">
+                {{ item.category }} · {{ item.target_group }} · {{ item.default_unit }}
+              </text>
+            </view>
+            <text class="suggest-apply">套用 ›</text>
+          </view>
         </view>
       </view>
 
-      <view class="field-group">
-        <text class="field-label">药箱存放位置 *</text>
-        <input
-          v-model="medForm.location"
-          class="field-input"
-          type="text"
-          placeholder="输入或点击下方存放分区"
-        />
-        <view class="chip-grid">
-          <text
-            v-for="loc in locationChipOptions"
-            :key="loc"
-            class="select-chip"
-            :class="{ 'is-active': medForm.location === loc }"
-            @click="medForm.location = loc"
-          >
-            {{ loc }}
-          </text>
+      <!-- 单行弹窗选择器：症状分类 -->
+      <view
+        class="picker-row-card xs-pressable"
+        data-testid="open-category-picker"
+        @click="showCategoryPicker = true"
+      >
+        <view class="picker-row-left">
+          <text class="picker-row-label">症状分类 *</text>
+          <view class="picker-val-wrap">
+            <image
+              :src="getCategoryIcon(medForm.category)"
+              mode="aspectFit"
+              class="picker-cat-icon"
+            />
+            <text class="picker-row-val">{{ medForm.category }}</text>
+          </view>
         </view>
+        <text class="picker-row-arrow">选择 ›</text>
       </view>
 
+      <!-- 单行弹窗选择器：药箱存放位置 -->
+      <view
+        class="picker-row-card xs-pressable"
+        data-testid="open-location-picker"
+        @click="showLocationPicker = true"
+      >
+        <view class="picker-row-left">
+          <text class="picker-row-label">药箱存放位置 *</text>
+          <view class="picker-val-wrap">
+            <text class="picker-row-val">📍 {{ medForm.location }}</text>
+            <text
+              v-if="hasPhotoForLocation(medForm.location)"
+              class="loc-photo-pill"
+            >
+              实景图
+            </text>
+          </view>
+        </view>
+        <text class="picker-row-arrow">选择 ›</text>
+      </view>
+
+      <!-- 三段式适用人群控件 -->
       <view class="field-group">
         <text class="field-label">适用人群 *</text>
-        <view class="chip-grid">
-          <text
+        <view class="seg-track">
+          <view
             v-for="tg in TARGET_GROUPS"
             :key="tg"
-            class="select-chip"
+            class="seg-item"
             :class="{ 'is-active': medForm.targetGroup === tg }"
+            :data-testid="`tg-seg-${tg}`"
             @click="medForm.targetGroup = tg"
           >
-            {{ tg }}
-          </text>
+            <text class="seg-text">{{ tg }}</text>
+          </view>
         </view>
       </view>
 
-      <view class="field-group">
-        <text class="field-label">低于多少提醒补货</text>
-        <input
-          v-model="medForm.minStock"
-          class="field-input"
-          type="number"
-          placeholder="剩余少于等于该数量时自动提醒补货（默认 1）"
-        />
-      </view>
-
-      <view class="field-group">
-        <text class="field-label">69 条形码（选填）</text>
-        <input
-          v-model="medForm.barcode"
-          class="field-input"
-          type="text"
-          placeholder="例如：6901234567890"
-        />
-      </view>
-
-      <view class="field-group">
-        <text class="field-label">国药准字（选填）</text>
-        <input
-          v-model="medForm.approvalNumber"
-          class="field-input"
-          type="text"
-          placeholder="例如：国药准字H10900089"
-        />
+      <!-- 低库存提醒线步进器 -->
+      <view class="stepper-bar">
+        <view class="stepper-label-col">
+          <text class="field-label" style="margin-bottom: 0">低库存补货提醒线</text>
+          <text class="stepper-sub">可用余量 ≤ 此数值时自动提醒补货</text>
+        </view>
+        <view class="stepper-ctrl">
+          <view
+            class="step-btn"
+            data-testid="min-stock-dec"
+            @click="adjustMinStock(-1)"
+          >
+            <text class="step-btn-text">-</text>
+          </view>
+          <input
+            v-model="medForm.minStock"
+            class="step-input"
+            type="number"
+          />
+          <view
+            class="step-btn"
+            data-testid="min-stock-inc"
+            @click="adjustMinStock(1)"
+          >
+            <text class="step-btn-text">+</text>
+          </view>
+        </view>
       </view>
     </view>
 
-    <!-- 批次入库表单 -->
-    <view v-if="mode === 'create' || mode === 'batch'" class="card form-card">
+    <!-- 首批/新批号库存信息 -->
+    <view v-if="mode === 'create' || mode === 'batch'" class="card form-card xs-fade-up">
       <view class="batch-header">
         <text class="section-title">
           {{ mode === "batch" ? "新批号库存信息" : "首批库存入库" }}
         </text>
-        <text
+        <view
           v-if="mode === 'create'"
-          class="toggle-link"
+          class="batch-toggle-pill xs-pressable"
+          :class="{ 'is-on': includeInitialBatch }"
           @click="includeInitialBatch = !includeInitialBatch"
         >
-          {{ includeInitialBatch ? "仅建档不入库" : "启用首批入库" }}
-        </text>
+          <text class="batch-toggle-text">
+            {{ includeInitialBatch ? "已启用入库" : "仅建档不入库" }}
+          </text>
+        </view>
       </view>
 
       <template v-if="mode === 'batch' || includeInitialBatch">
-        <view class="row-2">
-          <view class="field-group flex-1">
+        <!-- 数量步进器 + 单位选择 -->
+        <view class="qty-unit-row">
+          <view class="qty-col">
             <text class="field-label">入库数量 *</text>
-            <input
-              v-model="batchForm.qty"
-              class="field-input"
-              type="digit"
-              placeholder="如：2"
-            />
+            <view class="stepper-ctrl is-full">
+              <view
+                class="step-btn"
+                data-testid="batch-qty-dec"
+                @click="adjustBatchQty(-1)"
+              >
+                <text class="step-btn-text">-</text>
+              </view>
+              <input
+                v-model="batchForm.qty"
+                class="step-input flex-input"
+                type="digit"
+              />
+              <view
+                class="step-btn"
+                data-testid="batch-qty-inc"
+                @click="adjustBatchQty(1)"
+              >
+                <text class="step-btn-text">+</text>
+              </view>
+            </view>
           </view>
-          <view class="field-group flex-1">
+
+          <view class="unit-col">
             <text class="field-label">单位 *</text>
-            <input
-              v-model="batchForm.unit"
-              class="field-input"
-              type="text"
-              placeholder="如：盒/粒/瓶"
-            />
+            <view
+              class="unit-trigger xs-pressable"
+              data-testid="open-unit-picker"
+              @click="showUnitPicker = true"
+            >
+              <text class="unit-trigger-val">{{ batchForm.unit || "盒" }}</text>
+              <text class="unit-trigger-arrow">▾</text>
+            </view>
           </view>
         </view>
 
-        <view class="chip-grid unit-chips">
-          <text
-            v-for="u in PRESET_UNITS"
-            :key="u"
-            class="select-chip"
-            :class="{ 'is-active': batchForm.unit === u }"
-            @click="batchForm.unit = u"
-          >
-            {{ u }}
-          </text>
-        </view>
-
+        <!-- 包装有效期 + 快捷效期 -->
         <view class="field-group">
           <text class="field-label">包装有效期至 *</text>
           <picker
@@ -540,22 +802,43 @@ async function handleSubmit(): Promise<void> {
           >
             <view class="picker-box">
               <text class="picker-val">{{ batchForm.expireDate }}</text>
-              <text class="picker-hint">选择日期</text>
+              <text class="picker-hint">日历选择 ›</text>
             </view>
           </picker>
+          <view class="quick-date-row">
+            <text
+              class="quick-date-btn xs-pressable"
+              data-testid="quick-exp-6m"
+              @click="applyQuickExpiry(6)"
+            >
+              +6 个月
+            </text>
+            <text
+              class="quick-date-btn xs-pressable"
+              data-testid="quick-exp-1y"
+              @click="applyQuickExpiry(12)"
+            >
+              +1 年
+            </text>
+            <text
+              class="quick-date-btn xs-pressable"
+              data-testid="quick-exp-2y"
+              @click="applyQuickExpiry(24)"
+            >
+              +2 年
+            </text>
+          </view>
         </view>
 
+        <!-- 现代滑动开关：是否已开封 -->
         <view class="opened-toggle-row" @click="toggleOpened">
-          <view>
+          <view class="toggle-text-col">
             <text class="toggle-title">是否已开封使用</text>
             <text class="toggle-sub">滴眼液/糖浆等开封后有效天数会缩短</text>
           </view>
-          <text
-            class="toggle-pill"
-            :class="{ 'is-on': batchForm.isOpened }"
-          >
-            {{ batchForm.isOpened ? "已开封" : "未开封" }}
-          </text>
+          <view class="switch-track" :class="{ 'is-on': batchForm.isOpened }">
+            <view class="switch-thumb" />
+          </view>
         </view>
 
         <view v-if="batchForm.isOpened" class="opened-panel">
@@ -566,9 +849,9 @@ async function handleSubmit(): Promise<void> {
               :value="batchForm.openedAt"
               @change="onOpenedDateChange"
             >
-              <view class="picker-box">
+              <view class="picker-box is-white">
                 <text class="picker-val">{{ batchForm.openedAt }}</text>
-                <text class="picker-hint">选择日期</text>
+                <text class="picker-hint">选择日期 ›</text>
               </view>
             </picker>
           </view>
@@ -577,7 +860,7 @@ async function handleSubmit(): Promise<void> {
             <text class="field-label">开封后有效天数</text>
             <input
               v-model="batchForm.openShelfDays"
-              class="field-input"
+              class="field-input is-white"
               type="number"
               placeholder="如：28"
             />
@@ -598,9 +881,70 @@ async function handleSubmit(): Promise<void> {
             折算后有效截止日：{{ previewEffectiveDate }}
           </text>
         </view>
+      </template>
+    </view>
 
-        <view class="field-group">
-          <text class="field-label">入库备注（选填）</text>
+    <!-- 低频选填字段折叠抽屉 -->
+    <view class="card form-card more-card xs-fade-up">
+      <view
+        class="more-head"
+        data-testid="toggle-more-fields"
+        @click="showMoreFields = !showMoreFields"
+      >
+        <view class="more-head-left">
+          <text class="section-title" style="margin-bottom: 0">
+            更多专业信息（选填）
+          </text>
+          <text v-if="filledMoreFieldsCount > 0" class="more-count-badge">
+            已填 {{ filledMoreFieldsCount }} 项
+          </text>
+        </view>
+        <text class="more-toggle-link">
+          {{ showMoreFields ? "收起 ▴" : "展开 ▾" }}
+        </text>
+      </view>
+
+      <text
+        v-if="!showMoreFields"
+        class="more-summary-hint"
+        @click="showMoreFields = true"
+      >
+        {{
+          moreFieldsSummary ||
+          (mode === "batch"
+            ? "可补充入库原因或备注说明"
+            : "含 69 条形码、国药准字与入库备注（点击展开补充）")
+        }}
+      </text>
+
+      <view v-if="showMoreFields" class="more-body">
+        <template v-if="mode !== 'batch'">
+          <view class="field-group">
+            <text class="field-label">69 条形码</text>
+            <input
+              v-model="medForm.barcode"
+              class="field-input"
+              type="text"
+              placeholder="例如：6901234567890"
+            />
+          </view>
+
+          <view class="field-group">
+            <text class="field-label">国药准字</text>
+            <input
+              v-model="medForm.approvalNumber"
+              class="field-input"
+              type="text"
+              placeholder="例如：国药准字H10900089"
+            />
+          </view>
+        </template>
+
+        <view
+          v-if="mode === 'batch' || (mode === 'create' && includeInitialBatch)"
+          class="field-group"
+        >
+          <text class="field-label">入库备注</text>
           <input
             v-model="batchForm.note"
             class="field-input"
@@ -608,16 +952,51 @@ async function handleSubmit(): Promise<void> {
             placeholder="如：药店新购入、备用补充"
           />
         </view>
-      </template>
+      </view>
     </view>
 
-    <button
-      class="btn-primary submit-btn"
-      :disabled="submitting"
-      @click="handleSubmit"
-    >
-      {{ submitButtonText }}
-    </button>
+    <!-- 吸底固定保存栏 -->
+    <view class="sticky-submit-bar">
+      <text class="sticky-summary">{{ submitSummaryText }}</text>
+      <button
+        class="btn-primary sticky-submit-btn xs-pressable"
+        :disabled="submitting"
+        data-testid="form-submit-btn"
+        @click="handleSubmit"
+      >
+        {{ submitButtonText }}
+      </button>
+    </view>
+
+    <!-- 通用选择弹窗：症状分类 / 存放位置 / 库存单位 -->
+    <OptionPickerModal
+      v-model:visible="showCategoryPicker"
+      v-model="medForm.category"
+      title="选择症状分类"
+      subtitle="决定药箱分类筛选与缺省封面图标"
+      layout="grid"
+      :options="categoryPickerOptions"
+      custom-placeholder="输入自定义症状分类..."
+    />
+
+    <OptionPickerModal
+      v-model:visible="showLocationPicker"
+      v-model="medForm.location"
+      title="选择药箱存放位置"
+      subtitle="含家庭已有分区，标注「实景图」的位置已上传收纳现场照"
+      layout="list"
+      :options="locationPickerOptions"
+      custom-placeholder="输入自定义存放位置（如：玄关抽屉）"
+    />
+
+    <OptionPickerModal
+      v-model:visible="showUnitPicker"
+      v-model="batchForm.unit"
+      title="选择库存单位"
+      layout="grid"
+      :options="unitPickerOptions"
+      custom-placeholder="输入自定义单位（如：支、贴）"
+    />
   </view>
 </template>
 
@@ -625,26 +1004,34 @@ async function handleSubmit(): Promise<void> {
 .form-page {
   min-height: 100vh;
   background-color: var(--bg-page);
-  padding: 14px 14px 36px;
+  padding: 14px 14px 92px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
 .target-med-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   background-color: var(--color-primary-soft);
   border-color: #B4DDD8;
 }
 
+.target-info {
+  flex: 1;
+  min-width: 0;
+}
+
 .target-label {
   display: block;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--color-primary-dark);
 }
 
 .target-name {
   display: block;
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--text-main);
   margin: 2px 0;
@@ -654,6 +1041,108 @@ async function handleSubmit(): Promise<void> {
   display: block;
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.preview-hero-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-color: #C9E2DA;
+  background: linear-gradient(180deg, #FFFFFF 0%, #F7FBFA 100%);
+}
+
+.preview-top-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.preview-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.preview-name {
+  display: block;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.preview-tag {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background-color: #EAF2EF;
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+.photo-compact-btn {
+  padding: 6px 10px;
+  border-radius: 9px;
+  background-color: var(--color-primary-soft);
+  border: 1px solid #B7DCD4;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.photo-compact-text {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.photo-pin-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #E5F0EC;
+}
+
+.photo-pin-toggle {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.photo-pin-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.photo-pin-link {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+}
+
+.photo-remove-link {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-urgent);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.annotator-drawer {
+  padding-top: 4px;
 }
 
 .form-card {
@@ -674,10 +1163,23 @@ async function handleSubmit(): Promise<void> {
   justify-content: space-between;
 }
 
-.toggle-link {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--color-primary);
+.batch-toggle-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: #EEF3F1;
+  border: 1px solid #D4E0DC;
+  cursor: pointer;
+}
+
+.batch-toggle-pill.is-on {
+  background-color: var(--color-primary-soft);
+  border-color: #A9D6CF;
+}
+
+.batch-toggle-text {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
 }
 
 .field-group {
@@ -701,40 +1203,282 @@ async function handleSubmit(): Promise<void> {
   padding: 0 12px;
   font-size: 14px;
   color: var(--text-main);
+  box-sizing: border-box;
 }
 
-.row-2 {
+.field-input.is-white,
+.picker-box.is-white {
+  background-color: #FFFFFF;
+}
+
+.catalog-suggest-box {
+  border: 1px solid #B7DCD4;
+  border-radius: 10px;
+  background-color: #F5FBF9;
+  padding: 8px;
   display: flex;
-  gap: 10px;
-}
-
-.flex-1 {
-  flex: 1;
-}
-
-.chip-grid {
-  display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 6px;
+}
+
+.catalog-suggest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.catalog-suggest-tip {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.catalog-suggest-close {
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.catalog-suggest-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background-color: #FFFFFF;
+  border: 1px solid #DCEAE5;
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.suggest-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.suggest-name {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.suggest-meta {
+  display: block;
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 1px;
+}
+
+.suggest-apply {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.picker-row-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: #F7FAF9;
+  border: 1px solid #DCE7E3;
+  cursor: pointer;
+}
+
+.picker-row-left {
+  flex: 1;
+  min-width: 0;
+}
+
+.picker-row-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.picker-val-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.picker-cat-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.picker-row-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.loc-photo-pill {
+  font-size: 10px;
+  font-weight: 700;
+  color: #0F766E;
+  background-color: #DDF3EE;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.picker-row-arrow {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.seg-track {
+  display: flex;
+  background-color: #E8F0ED;
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.seg-item {
+  flex: 1;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.seg-item.is-active {
+  background-color: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(17, 24, 22, 0.08);
+}
+
+.seg-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.seg-item.is-active .seg-text {
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.stepper-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.stepper-label-col {
+  flex: 1;
+  min-width: 0;
+}
+
+.stepper-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
   margin-top: 2px;
 }
 
-.unit-chips {
-  margin-top: -4px;
+.stepper-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
-.select-chip {
+.stepper-ctrl.is-full {
+  width: 100%;
+}
+
+.step-btn {
+  width: 34px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid #C8DDD7;
+  background-color: #F4F9F7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.step-btn-text {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  line-height: 1;
+}
+
+.step-input {
+  width: 52px;
+  height: 36px;
+  background-color: #F9FBFA;
+  border: 1px solid var(--border-line);
+  border-radius: 8px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.step-input.flex-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.qty-unit-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.qty-col {
+  flex: 1.4;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.unit-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.unit-trigger {
+  height: 36px;
+  background-color: #F7FAF9;
+  border: 1px solid #DCE7E3;
+  border-radius: 8px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+.unit-trigger-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.unit-trigger-arrow {
   font-size: 12px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background-color: #EEF3F1;
-  color: var(--text-secondary);
-  font-weight: 600;
-}
-
-.select-chip.is-active {
-  background-color: var(--color-primary);
-  color: #FFFFFF;
+  color: var(--color-primary);
 }
 
 .picker-box {
@@ -759,15 +1503,40 @@ async function handleSubmit(): Promise<void> {
   color: var(--color-primary);
 }
 
+.quick-date-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.quick-date-btn {
+  flex: 1;
+  text-align: center;
+  padding: 6px 0;
+  border-radius: 8px;
+  background-color: #EDF8F5;
+  border: 1px solid #CBE5DD;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  cursor: pointer;
+}
+
 .opened-toggle-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 10px 12px;
   border-radius: 10px;
   background-color: #F6F8F7;
   border: 1px solid var(--border-line);
   cursor: pointer;
+}
+
+.toggle-text-col {
+  flex: 1;
+  min-width: 0;
 }
 
 .toggle-title {
@@ -783,18 +1552,30 @@ async function handleSubmit(): Promise<void> {
   color: var(--text-muted);
 }
 
-.toggle-pill {
-  font-size: 12px;
-  font-weight: 700;
-  padding: 4px 10px;
+.switch-track {
+  width: 44px;
+  height: 24px;
   border-radius: 999px;
-  background-color: #E2EAE6;
-  color: var(--text-secondary);
+  background-color: #CBD7D2;
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  transition: background-color 0.2s ease;
+  box-sizing: border-box;
+  flex-shrink: 0;
 }
 
-.toggle-pill.is-on {
-  background-color: var(--status-warning-bg);
-  color: var(--status-warning);
+.switch-track.is-on {
+  background-color: var(--color-primary);
+  justify-content: flex-end;
+}
+
+.switch-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background-color: #FFFFFF;
+  box-shadow: 0 1px 3px rgba(17, 24, 22, 0.22);
 }
 
 .opened-panel {
@@ -807,61 +1588,148 @@ async function handleSubmit(): Promise<void> {
   gap: 10px;
 }
 
+.chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.select-chip {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: #EEF3F1;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.select-chip.is-active {
+  background-color: var(--color-primary);
+  color: #FFFFFF;
+}
+
 .preview-line {
   font-size: 13px;
   font-weight: 700;
   color: var(--status-warning);
 }
 
-.submit-btn {
-  width: 100%;
-  margin-top: 4px;
+.more-card {
+  gap: 8px;
 }
 
-.photo-ops-row {
+.more-head {
   display: flex;
   align-items: center;
-  gap: 12px;
-}
-
-.photo-clear-link {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--status-urgent);
-}
-
-.photo-annotator-box {
-  margin-top: 2px;
-}
-
-.photo-upload-box {
-  border: 1.5px dashed #8EC2B9;
-  border-radius: 12px;
-  background-color: #F4FAF8;
-  padding: 18px 14px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 8px;
   cursor: pointer;
 }
 
-.photo-upload-plus {
-  font-size: 24px;
-  font-weight: 700;
-  color: var(--color-primary);
-  line-height: 1;
+.more-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.photo-upload-title {
-  font-size: 14px;
+.more-count-badge {
+  font-size: 10px;
   font-weight: 700;
   color: var(--color-primary-dark);
+  background-color: var(--color-primary-soft);
+  padding: 2px 7px;
+  border-radius: 999px;
 }
 
-.photo-upload-sub {
-  font-size: 11px;
+.more-toggle-link {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+}
+
+.more-summary-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid #E9F0ED;
+}
+
+.sticky-submit-bar {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  background-color: #FFFFFF;
+  border-top: 1px solid var(--border-line);
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  box-shadow: 0 -4px 16px rgba(17, 24, 22, 0.08);
+}
+
+/* #ifdef H5 */
+.sticky-submit-bar {
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 520px;
+}
+/* #endif */
+
+.sticky-summary {
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text-secondary);
-  text-align: center;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sticky-submit-btn {
+  height: 40px;
+  line-height: 40px;
+  font-size: 14px;
+  padding: 0 18px;
+  flex-shrink: 0;
+}
+
+/* 关怀大字模式 */
+.is-care-mode .section-title,
+.is-care-mode .preview-name,
+.is-care-mode .target-name {
+  font-size: 18px;
+}
+
+.is-care-mode .field-label,
+.is-care-mode .picker-row-label,
+.is-care-mode .toggle-title {
+  font-size: 15px;
+}
+
+.is-care-mode .field-input,
+.is-care-mode .picker-row-val,
+.is-care-mode .unit-trigger-val,
+.is-care-mode .seg-text {
+  font-size: 16px;
+}
+
+.is-care-mode .sticky-submit-btn {
+  height: 46px;
+  line-height: 46px;
+  font-size: 16px;
 }
 </style>

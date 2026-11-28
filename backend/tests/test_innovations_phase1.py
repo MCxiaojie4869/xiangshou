@@ -1,12 +1,14 @@
 from datetime import date, timedelta
+import zlib
 
 from fastapi.testclient import TestClient
 
 
 def _register(client: TestClient, username: str) -> dict[str, str]:
+    phone = f"138{zlib.crc32(username.encode('utf-8')) % 100000000:08d}"
     res = client.post(
         "/api/auth/register",
-        json={"username": username, "password": "password123", "nickname": "测试管理员"},
+        json={"username": username, "phone": phone, "password": "password123", "nickname": "测试管理员"},
     )
     assert res.status_code == 201, res.text
     return {"Authorization": f"Bearer {res.json()['access_token']}"}

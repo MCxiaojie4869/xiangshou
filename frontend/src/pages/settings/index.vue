@@ -8,6 +8,7 @@ import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import { useMedicineStore } from "@/stores/medicine";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
+import { goHomeFallback, shouldShowHomeFallback } from "@/utils/nav";
 
 const userStore = useUserStore();
 const medicineStore = useMedicineStore();
@@ -21,6 +22,7 @@ const WARNING_DAY_OPTIONS = [
 ];
 
 const ready = ref(false);
+const showHomeFallback = ref(false);
 const sysStatus = ref<SystemStatusOut | null>(null);
 const savingPref = ref(false);
 const refreshingExpiry = ref(false);
@@ -33,6 +35,7 @@ onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
   uiStore.hydrate();
+  showHomeFallback.value = shouldShowHomeFallback();
   ready.value = true;
   await loadSystemStatus();
 });
@@ -98,14 +101,6 @@ function handleClearCache(): void {
 function navigateTo(url: string): void {
   uni.navigateTo({ url });
 }
-
-function goBackHub(): void {
-  uni.navigateBack({
-    fail: () => {
-      uni.reLaunch({ url: "/pages/family/index" });
-    },
-  });
-}
 </script>
 
 <template>
@@ -115,7 +110,14 @@ function goBackHub(): void {
     :class="{ 'is-care-mode': uiStore.careMode }"
   >
     <view class="nav-back-row">
-      <text class="nav-back-text" @click="goBackHub">‹ 返回我的与家庭</text>
+      <text
+        v-if="showHomeFallback"
+        class="nav-back-text"
+        @click="goHomeFallback('/pages/family/index')"
+      >
+        ⌂ 返回我的与家庭
+      </text>
+      <text v-else class="nav-sub-caption">适老关怀、效期提醒与 AI 引擎设置</text>
       <text class="nav-ver-text">
         箱守 v{{ sysStatus?.app_version || "0.5.0" }}
       </text>
@@ -297,6 +299,12 @@ function goBackHub(): void {
 .nav-ver-text {
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.nav-sub-caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .sec-card {

@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { reactive, ref } from "vue";
+import { onUnmounted, reactive, ref } from "vue";
+import { onShow } from "@dcloudio/uni-app";
+import { getCaptchaApi } from "@/api/auth";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import { useUserStore } from "@/stores/user";
 
@@ -8,15 +10,22 @@ const userStore = useUserStore();
 type AuthMode = "login" | "code" | "register";
 const mode = ref<AuthMode>("login");
 
-// Password / Register state
-const username = ref("");
+// Password login & phone-required registration state
+const accountInput = ref("");
+const regPhone = ref("");
 const nickname = ref("");
 const relationLabel = ref("");
-const contactPhone = ref("");
 const password = ref("");
+const showPassword = ref(false);
 const submitting = ref(false);
 
-// Code login state
+// Graphic captcha (4-char alphanumeric PNG)
+const captchaId = ref("");
+const captchaImage = ref("");
+const captchaCode = ref("");
+const loadingCaptcha = ref(false);
+
+// SMS/Demo code login state
 const codeTarget = ref("");
 const codeInput = ref("");
 const sendingCode = ref(false);
@@ -39,8 +48,38 @@ const resettingPassword = ref(false);
 // Full disclaimer modal
 const showDisclaimerModal = ref(false);
 
+const PHONE_REG = /^1[3-9]\d{9}$/;
+
+async function refreshCaptcha(): Promise<void> {
+  if (loadingCaptcha.value) return;
+  loadingCaptcha.value = true;
+  try {
+    const res = await getCaptchaApi();
+    captchaId.value = res.captcha_id;
+    captchaImage.value = res.image_base64;
+    captchaCode.value = "";
+  } catch {
+    // ignore transient network failure
+  } finally {
+    loadingCaptcha.value = false;
+  }
+}
+
+onShow(() => {
+  refreshCaptcha();
+});
+
+onUnmounted(() => {
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+});
+
 function switchMode(nextMode: AuthMode): void {
+  if (mode.value === nextMode) return;
   mode.value = nextMode;
+  refreshCaptcha();
 }
 
 function startCountdown(seconds = 60): void {
@@ -57,12 +96,26 @@ function startCountdown(seconds = 60): void {
 
 function fillDemo(user: "admin" | "member"): void {
   mode.value = "login";
-  username.value = user;
+  accountInput.value = user === "admin" ? "13800138000" : "13900139000";
   password.value = "123456";
   uni.showToast({
-    title: `已填入 ${user} 演示账号`,
+    title: `已填入${user === "admin" ? "管理员" : "家人"}手机号，请输入图形码或直接一键登录`,
     icon: "none",
   });
+}
+
+function validateCaptchaInput(): boolean {
+  const clean = captchaCode.value.trim();
+  if (!captchaId.value) {
+    uni.showToast({ title: "图形验证码加载中，请点击图片刷新", icon: "none" });
+    refreshCaptcha();
+    return false;
+  }
+  if (clean.length < 4) {
+    uni.showToast({ title: "请输入 4 位图形验证码", icon: "none" });
+    return false;
+  }
+  return true;
 }
 
 async function handleSendLoginCode(): Promise<void> {
@@ -71,11 +124,14 @@ async function handleSendLoginCode(): Promise<void> {
     uni.showToast({ title: "请输入已绑定的手机号或邮箱", icon: "none" });
     return;
   }
+  if (!validateCaptchaInput()) return;
   sendingCode.value = true;
   try {
     const res = await userStore.sendVerificationCode({
       target: clean,
       purpose: "login",
+      captcha_id: captchaId.value,
+      captcha_code: captchaCode.value.trim(),
     });
     devCodeHint.value = res.dev_code || "";
     startCountdown(60);
@@ -84,6 +140,7 @@ async function handleSendLoginCode(): Promise<void> {
     // error toast handled in request wrapper
   } finally {
     sendingCode.value = false;
+    refreshCaptcha();
   }
 }
 
@@ -96,7 +153,7 @@ async function handleSubmit(): Promise<void> {
       return;
     }
     if (!cleanCode) {
-      uni.showToast({ title: "请输入 6 位验证码", icon: "none" });
+      uni.showToast({ title: "请输入 6 位动态验证码", icon: "none" });
       return;
     }
     submitting.value = true;
@@ -114,44 +171,80 @@ async function handleSubmit(): Promise<void> {
     return;
   }
 
-  const cleanUsername = username.value.trim();
-  const cleanNickname = nickname.value.trim();
+  if (mode.value === "register") {
+    const cleanPhone = regPhone.value.trim();
+    if (!PHONE_REG.test(cleanPhone)) {
+      uni.showToast({ title: "请输入正确的 11 位中国大陆手机号", icon: "none" });
+      return;
+    }
+    if (!password.value || password.value.length < 6) {
+      uni.showToast({ title: "请设置至少 6 位登录密码", icon: "none" });
+      return;
+    }
+    if (!validateCaptchaInput()) return;
 
-  if (!cleanUsername) {
-    uni.showToast({
-      title: mode.value === "login" ? "请输入账号/手机号/邮箱" : "请输入用户名",
-      icon: "none",
-    });
+    submitting.value = true;
+    try {
+      await userStore.register({
+        phone: cleanPhone,
+        password: password.value,
+        nickname: nickname.value.trim() || undefined,
+        relation_label: relationLabel.value.trim() || undefined,
+        captcha_id: captchaId.value,
+        captcha_code: captchaCode.value.trim(),
+      });
+      uni.showToast({ title: "注册成功，已创建家庭药箱", icon: "success" });
+      setTimeout(() => {
+        uni.reLaunch({ url: "/pages/home/index" });
+      }, 200);
+    } catch {
+      refreshCaptcha();
+    } finally {
+      submitting.value = false;
+    }
     return;
   }
-  if (mode.value === "register" && cleanUsername.length < 3) {
-    uni.showToast({ title: "用户名至少需要 3 个字符", icon: "none" });
+
+  // Password login
+  const cleanAccount = accountInput.value.trim();
+  if (!cleanAccount) {
+    uni.showToast({ title: "请输入手机号、邮箱或账号", icon: "none" });
     return;
   }
   if (!password.value) {
-    uni.showToast({ title: "请输入密码", icon: "none" });
+    uni.showToast({ title: "请输入登录密码", icon: "none" });
     return;
   }
-  if (mode.value === "register" && password.value.length < 6) {
-    uni.showToast({ title: "密码至少需要 6 位", icon: "none" });
-    return;
-  }
+  if (!validateCaptchaInput()) return;
 
   submitting.value = true;
   try {
-    if (mode.value === "login") {
-      await userStore.login({ username: cleanUsername, password: password.value });
-      uni.showToast({ title: "登录成功", icon: "success" });
-    } else {
-      await userStore.register({
-        username: cleanUsername,
-        password: password.value,
-        nickname: cleanNickname || undefined,
-        relation_label: relationLabel.value.trim() || undefined,
-        phone: contactPhone.value.trim() || undefined,
-      });
-      uni.showToast({ title: "注册成功，已创建家庭药箱", icon: "success" });
-    }
+    await userStore.login({
+      username: cleanAccount,
+      password: password.value,
+      captcha_id: captchaId.value,
+      captcha_code: captchaCode.value.trim(),
+    });
+    uni.showToast({ title: "登录成功", icon: "success" });
+    setTimeout(() => {
+      uni.reLaunch({ url: "/pages/home/index" });
+    }, 200);
+  } catch {
+    refreshCaptcha();
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function quickAdminLogin(): Promise<void> {
+  if (submitting.value) return;
+  submitting.value = true;
+  try {
+    await userStore.login({
+      username: "13800138000",
+      password: "123456",
+    });
+    uni.showToast({ title: "演示管理员登录成功", icon: "success" });
     setTimeout(() => {
       uni.reLaunch({ url: "/pages/home/index" });
     }, 200);
@@ -162,15 +255,8 @@ async function handleSubmit(): Promise<void> {
   }
 }
 
-async function quickAdminLogin(): Promise<void> {
-  mode.value = "login";
-  username.value = "admin";
-  password.value = "123456";
-  await handleSubmit();
-}
-
 function openResetModal(): void {
-  resetForm.target = username.value.trim() || codeTarget.value.trim();
+  resetForm.target = accountInput.value.trim() || codeTarget.value.trim();
   resetForm.code = "";
   resetForm.newPassword = "";
   resetForm.confirmPassword = "";
@@ -181,7 +267,7 @@ function openResetModal(): void {
 async function handleSendResetCode(): Promise<void> {
   const clean = resetForm.target.trim();
   if (!clean) {
-    uni.showToast({ title: "请输入用户名、绑定手机号或邮箱", icon: "none" });
+    uni.showToast({ title: "请输入注册手机号、绑定邮箱或账号", icon: "none" });
     return;
   }
   sendingResetCode.value = true;
@@ -223,8 +309,9 @@ async function submitResetPassword(): Promise<void> {
     });
     showResetModal.value = false;
     mode.value = "login";
-    username.value = cleanTarget;
+    accountInput.value = cleanTarget;
     password.value = "";
+    refreshCaptcha();
     uni.showToast({ title: "密码已重置，请登录", icon: "success" });
   } catch {
     // handled by wrapper
@@ -236,220 +323,373 @@ async function submitResetPassword(): Promise<void> {
 
 <template>
   <view class="login-page">
-    <view class="brand-header xs-fade-up">
-      <view class="hero-frame xs-float">
-        <image
-          src="/static/banners/login-hero.jpg"
-          class="hero-img"
-          mode="aspectFill"
-        />
+    <!-- 深青曲线品牌氛围头区 -->
+    <view class="hero-header xs-fade-up">
+      <view class="hero-glow hero-glow-a" />
+      <view class="hero-glow hero-glow-b" />
+      <view class="hero-brand-inner">
+        <view class="hero-frame xs-float">
+          <image
+            src="/static/banners/login-hero.jpg"
+            class="hero-img"
+            mode="aspectFill"
+          />
+        </view>
+        <text class="brand-title">箱守 XiangShou</text>
+        <text class="brand-subtitle">家庭智能药箱管理系统 · 守住每一粒药的有效期</text>
       </view>
-      <text class="brand-title">箱守 XiangShou</text>
-      <text class="brand-subtitle">家庭智能药箱管理系统 · 守住每一粒药的有效期</text>
     </view>
 
-    <view class="card auth-card xs-fade-up" style="animation-delay: 80ms">
-      <view class="mode-tabs">
-        <view
-          class="mode-tab"
-          :class="{ 'is-active': mode === 'login' }"
-          @click="switchMode('login')"
-        >
-          <text>密码登录</text>
-        </view>
-        <view
-          class="mode-tab"
-          :class="{ 'is-active': mode === 'code' }"
-          @click="switchMode('code')"
-        >
-          <text>验证码登录</text>
-        </view>
-        <view
-          class="mode-tab"
-          :class="{ 'is-active': mode === 'register' }"
-          @click="switchMode('register')"
-        >
-          <text>新用户注册</text>
-        </view>
-      </view>
-
-      <!-- 验证码快捷登录 -->
-      <template v-if="mode === 'code'">
-        <view class="form-group">
-          <text class="form-label">绑定手机号 / 邮箱</text>
-          <input
-            v-model="codeTarget"
-            class="form-input"
-            type="text"
-            placeholder="演示可用 13800138000 或 admin@xiangshou.demo"
-            confirm-type="next"
-          />
-        </view>
-
-        <view class="form-group">
-          <text class="form-label">6 位验证码</text>
-          <view class="code-row">
-            <input
-              v-model="codeInput"
-              class="form-input code-input"
-              type="text"
-              maxlength="10"
-              placeholder="输入 6 位验证码"
-              confirm-type="done"
-              @confirm="handleSubmit"
-            />
-            <button
-              class="btn-outline send-code-btn xs-pressable"
-              :disabled="sendingCode || codeCountdown > 0"
-              @click="handleSendLoginCode"
-            >
-              {{
-                sendingCode
-                  ? "发送中..."
-                  : codeCountdown > 0
-                    ? `${codeCountdown}s`
-                    : "获取验证码"
-              }}
-            </button>
+    <!-- 悬浮主认证卡片 -->
+    <view class="login-body">
+      <view class="card auth-card xs-fade-up" style="animation-delay: 60ms">
+        <view class="mode-tabs">
+          <view
+            class="mode-tab"
+            :class="{ 'is-active': mode === 'login' }"
+            data-testid="auth-tab-login"
+            @click="switchMode('login')"
+          >
+            <text>密码登录</text>
+          </view>
+          <view
+            class="mode-tab"
+            :class="{ 'is-active': mode === 'code' }"
+            data-testid="auth-tab-code"
+            @click="switchMode('code')"
+          >
+            <text>验证码登录</text>
+          </view>
+          <view
+            class="mode-tab"
+            :class="{ 'is-active': mode === 'register' }"
+            data-testid="auth-tab-register"
+            @click="switchMode('register')"
+          >
+            <text>新用户注册</text>
           </view>
         </view>
 
-        <view
-          v-if="devCodeHint"
-          class="dev-code-box xs-pressable"
-          @click="codeInput = devCodeHint"
-        >
-          <text class="dev-code-text">
-            演示环境验证码：{{ devCodeHint }}（点击一键填入）
-          </text>
-        </view>
-      </template>
-
-      <!-- 密码登录 / 注册 -->
-      <template v-else>
-        <view class="form-group">
-          <text class="form-label">
-            {{ mode === "login" ? "用户名 / 绑定手机 / 邮箱" : "用户名" }}
-          </text>
-          <input
-            v-model="username"
-            class="form-input"
-            type="text"
-            :placeholder="
-              mode === 'register'
-                ? '请输入用户名（至少3位）'
-                : '支持用户名、已绑定手机号或邮箱'
-            "
-            confirm-type="next"
-          />
-        </view>
-
-        <template v-if="mode === 'register'">
+        <!-- ==================== Tab 2: 验证码快捷登录 ==================== -->
+        <template v-if="mode === 'code'">
           <view class="form-group">
-            <text class="form-label">家庭昵称（选填）</text>
-            <input
-              v-model="nickname"
-              class="form-input"
-              type="text"
-              placeholder="如：爸爸、妈妈、张医生"
-              confirm-type="next"
-            />
-          </view>
-
-          <view class="form-row-two">
-            <view class="form-group flex-1">
-              <text class="form-label">家庭角色（选填）</text>
+            <text class="form-label">绑定手机号 / 邮箱 *</text>
+            <view class="input-shell">
+              <text class="input-icon">📱</text>
               <input
-                v-model="relationLabel"
-                class="form-input"
+                v-model="codeTarget"
+                class="shell-input"
                 type="text"
-                placeholder="如：本人/妈妈"
+                placeholder="演示可用 13800138000"
                 confirm-type="next"
               />
             </view>
-            <view class="form-group flex-1">
-              <text class="form-label">手机号（选填）</text>
+          </view>
+
+          <view class="form-group">
+            <text class="form-label">图形验证码（防止刷取短信）*</text>
+            <view class="captcha-row">
+              <view class="input-shell flex-1">
+                <text class="input-icon">🛡</text>
+                <input
+                  v-model="captchaCode"
+                  class="shell-input captcha-text-input"
+                  type="text"
+                  maxlength="4"
+                  data-testid="captcha-input"
+                  placeholder="4位字母/数字"
+                />
+              </view>
+              <view
+                class="captcha-box xs-pressable"
+                data-testid="captcha-image"
+                @click="refreshCaptcha"
+              >
+                <image
+                  v-if="captchaImage"
+                  :src="captchaImage"
+                  mode="aspectFit"
+                  class="captcha-img"
+                />
+                <text v-else class="captcha-loading">加载中...</text>
+                <text class="captcha-refresh-tip">点击换一张</text>
+              </view>
+            </view>
+          </view>
+
+          <view class="form-group">
+            <text class="form-label">6 位动态验证码 *</text>
+            <view class="code-row">
+              <view class="input-shell flex-1">
+                <text class="input-icon">💬</text>
+                <input
+                  v-model="codeInput"
+                  class="shell-input"
+                  type="text"
+                  maxlength="10"
+                  placeholder="输入 6 位动态验证码"
+                  confirm-type="done"
+                  @confirm="handleSubmit"
+                />
+              </view>
+              <button
+                class="btn-outline send-code-btn xs-pressable"
+                :disabled="sendingCode || codeCountdown > 0"
+                @click="handleSendLoginCode"
+              >
+                {{
+                  sendingCode
+                    ? "发送中..."
+                    : codeCountdown > 0
+                      ? `${codeCountdown}s`
+                      : "获取验证码"
+                }}
+              </button>
+            </view>
+          </view>
+
+          <view
+            v-if="devCodeHint"
+            class="dev-code-box xs-pressable"
+            @click="codeInput = devCodeHint"
+          >
+            <text class="dev-code-text">
+              演示环境动态码：{{ devCodeHint }}（点击一键填入）
+            </text>
+          </view>
+        </template>
+
+        <!-- ==================== Tab 3: 新用户注册（手机号必填，无用户名） ==================== -->
+        <template v-else-if="mode === 'register'">
+          <view class="form-group">
+            <view class="label-between">
+              <text class="form-label" style="margin-bottom: 0">手机号码 *</text>
+              <text class="form-tip">唯一登录凭证，防止重名</text>
+            </view>
+            <view class="input-shell">
+              <text class="input-icon">📱</text>
               <input
-                v-model="contactPhone"
-                class="form-input"
-                type="text"
-                placeholder="11位手机号"
+                v-model="regPhone"
+                class="shell-input"
+                type="number"
+                maxlength="11"
+                data-testid="reg-phone-input"
+                placeholder="请输入 11 位手机号码"
                 confirm-type="next"
               />
+            </view>
+          </view>
+
+          <view class="form-group">
+            <text class="form-label">设置密码 *</text>
+            <view class="input-shell">
+              <text class="input-icon">🔒</text>
+              <input
+                v-model="password"
+                class="shell-input"
+                :type="showPassword ? 'text' : 'password'"
+                :password="!showPassword"
+                placeholder="请设置密码（至少 6 位）"
+                confirm-type="next"
+              />
+              <text
+                class="pwd-eye"
+                @click="showPassword = !showPassword"
+              >
+                {{ showPassword ? "隐藏" : "显示" }}
+              </text>
+            </view>
+          </view>
+
+          <view class="form-group">
+            <text class="form-label">图形验证码 *</text>
+            <view class="captcha-row">
+              <view class="input-shell flex-1">
+                <text class="input-icon">🛡</text>
+                <input
+                  v-model="captchaCode"
+                  class="shell-input captcha-text-input"
+                  type="text"
+                  maxlength="4"
+                  data-testid="captcha-input"
+                  placeholder="4位字母/数字"
+                />
+              </view>
+              <view
+                class="captcha-box xs-pressable"
+                data-testid="captcha-image"
+                @click="refreshCaptcha"
+              >
+                <image
+                  v-if="captchaImage"
+                  :src="captchaImage"
+                  mode="aspectFit"
+                  class="captcha-img"
+                />
+                <text v-else class="captcha-loading">加载中...</text>
+                <text class="captcha-refresh-tip">点击换一张</text>
+              </view>
+            </view>
+          </view>
+
+          <view class="form-row-two">
+            <view class="form-group flex-1" style="margin-bottom: 10px">
+              <text class="form-label">家庭昵称（可重名）</text>
+              <view class="input-shell">
+                <input
+                  v-model="nickname"
+                  class="shell-input"
+                  type="text"
+                  placeholder="如：张妈妈"
+                  confirm-type="next"
+                />
+              </view>
+            </view>
+            <view class="form-group flex-1" style="margin-bottom: 10px">
+              <text class="form-label">家庭角色（选填）</text>
+              <view class="input-shell">
+                <input
+                  v-model="relationLabel"
+                  class="shell-input"
+                  type="text"
+                  placeholder="如：本人/妈妈"
+                  confirm-type="done"
+                  @confirm="handleSubmit"
+                />
+              </view>
             </view>
           </view>
         </template>
 
-        <view class="form-group">
-          <view class="label-between">
-            <text class="form-label" style="margin-bottom: 0">密码</text>
-            <text
-              v-if="mode === 'login'"
-              class="forgot-link"
-              @click="openResetModal"
-            >
-              忘记密码？
-            </text>
+        <!-- ==================== Tab 1: 密码登录 ==================== -->
+        <template v-else>
+          <view class="form-group">
+            <text class="form-label">手机号码 / 邮箱 *</text>
+            <view class="input-shell">
+              <text class="input-icon">📱</text>
+              <input
+                v-model="accountInput"
+                class="shell-input"
+                type="text"
+                data-testid="login-account-input"
+                placeholder="请输入注册手机号（兼容邮箱或旧账号）"
+                confirm-type="next"
+              />
+            </view>
           </view>
-          <input
-            v-model="password"
-            class="form-input"
-            type="password"
-            password
-            :placeholder="mode === 'register' ? '请设置密码（至少6位）' : '请输入密码'"
-            confirm-type="done"
-            @confirm="handleSubmit"
-          />
+
+          <view class="form-group">
+            <view class="label-between">
+              <text class="form-label" style="margin-bottom: 0">登录密码 *</text>
+              <text class="forgot-link" @click="openResetModal">
+                忘记密码？
+              </text>
+            </view>
+            <view class="input-shell">
+              <text class="input-icon">🔒</text>
+              <input
+                v-model="password"
+                class="shell-input"
+                :type="showPassword ? 'text' : 'password'"
+                :password="!showPassword"
+                data-testid="login-password-input"
+                placeholder="请输入登录密码"
+                confirm-type="next"
+              />
+              <text
+                class="pwd-eye"
+                @click="showPassword = !showPassword"
+              >
+                {{ showPassword ? "隐藏" : "显示" }}
+              </text>
+            </view>
+          </view>
+
+          <view class="form-group">
+            <text class="form-label">图形验证码 *</text>
+            <view class="captcha-row">
+              <view class="input-shell flex-1">
+                <text class="input-icon">🛡</text>
+                <input
+                  v-model="captchaCode"
+                  class="shell-input captcha-text-input"
+                  type="text"
+                  maxlength="4"
+                  data-testid="captcha-input"
+                  placeholder="4位字母/数字"
+                  confirm-type="done"
+                  @confirm="handleSubmit"
+                />
+              </view>
+              <view
+                class="captcha-box xs-pressable"
+                data-testid="captcha-image"
+                @click="refreshCaptcha"
+              >
+                <image
+                  v-if="captchaImage"
+                  :src="captchaImage"
+                  mode="aspectFit"
+                  class="captcha-img"
+                />
+                <text v-else class="captcha-loading">加载中...</text>
+                <text class="captcha-refresh-tip">点击换一张</text>
+              </view>
+            </view>
+          </view>
+        </template>
+
+        <button
+          class="btn-primary submit-btn xs-pressable"
+          :disabled="submitting"
+          data-testid="auth-submit-btn"
+          @click="handleSubmit"
+        >
+          {{
+            submitting
+              ? "处理中..."
+              : mode === "register"
+                ? "注册并创建家庭药箱"
+                : "安全登录药箱"
+          }}
+        </button>
+      </view>
+
+      <!-- 克制紧凑的答辩演示快捷入口 -->
+      <view class="card demo-card xs-fade-up" style="animation-delay: 120ms">
+        <view class="demo-header">
+          <text class="demo-title">答辩演示快捷入口</text>
+          <text class="demo-tag">30 药种 · 15 实物图</text>
         </view>
-      </template>
+        <text class="demo-desc">
+          预置 30 种常见家庭药品、15 张实拍图、150 条标准药库与 4 份成员档案（邀请码 XS2026）：
+        </text>
 
-      <button
-        class="btn-primary submit-btn xs-pressable"
-        :disabled="submitting"
-        @click="handleSubmit"
-      >
-        {{
-          submitting
-            ? "处理中..."
-            : mode === "register"
-              ? "注册并创建家庭药箱"
-              : "登录药箱"
-        }}
-      </button>
-    </view>
+        <view class="demo-btn-row">
+          <button class="demo-fill-btn xs-pressable" @click="fillDemo('admin')">
+            管理员 13800138000
+          </button>
+          <button class="demo-fill-btn xs-pressable" @click="fillDemo('member')">
+            家人 13900139000
+          </button>
+        </view>
 
-    <view class="card demo-card xs-fade-up" style="animation-delay: 150ms">
-      <view class="demo-header">
-        <text class="demo-title">答辩演示快捷入口</text>
-        <text class="demo-tag">Demo</text>
-      </view>
-      <text class="demo-desc">
-        预置 18 种常见家庭药品、150 条标准药库与 4 份成员健康档案（邀请码 XS2026）：
-      </text>
-
-      <view class="demo-btn-row">
-        <button class="demo-fill-btn xs-pressable" @click="fillDemo('admin')">
-          填入管理员账号 (admin / 123456)
-        </button>
-        <button class="demo-fill-btn xs-pressable" @click="fillDemo('member')">
-          填入家人账号 (member / 123456)
+        <button
+          class="btn-outline quick-login-btn xs-pressable"
+          :disabled="submitting"
+          data-testid="quick-admin-login-btn"
+          @click="quickAdminLogin"
+        >
+          ⚡ 一键体验管理员登录（免填图形码）
         </button>
       </view>
 
-      <button
-        class="btn-outline quick-login-btn xs-pressable"
-        :disabled="submitting"
-        @click="quickAdminLogin"
-      >
-        一键体验管理员登录
-      </button>
-    </view>
-
-    <view class="disclaimer-wrap xs-fade-up" style="animation-delay: 200ms">
-      <MedicalDisclaimer variant="compact" />
-      <text class="disclaimer-detail-link" @click="showDisclaimerModal = true">
-        查看完整《用药安全与免责声明》 ›
-      </text>
+      <view class="disclaimer-wrap xs-fade-up" style="animation-delay: 160ms">
+        <MedicalDisclaimer variant="compact" />
+        <text class="disclaimer-detail-link" @click="showDisclaimerModal = true">
+          查看完整《用药安全与免责声明》 ›
+        </text>
+      </view>
     </view>
 
     <!-- 找回密码弹窗 -->
@@ -461,29 +701,33 @@ async function submitResetPassword(): Promise<void> {
       <view class="modal-card xs-pop-in" @click.stop>
         <text class="modal-title">找回 / 重置登录密码</text>
         <text class="modal-desc">
-          输入已注册用户名或绑定手机号/邮箱，通过验证码安全重置密码
+          输入注册手机号、绑定邮箱或账号，通过动态验证码重置密码
         </text>
 
         <view class="form-group">
-          <text class="form-label">账号 / 手机号 / 邮箱</text>
-          <input
-            v-model="resetForm.target"
-            class="form-input"
-            type="text"
-            placeholder="例如 admin 或 13800138000"
-          />
+          <text class="form-label">手机号 / 邮箱 / 账号</text>
+          <view class="input-shell">
+            <input
+              v-model="resetForm.target"
+              class="shell-input"
+              type="text"
+              placeholder="例如 13800138000"
+            />
+          </view>
         </view>
 
         <view class="form-group">
-          <text class="form-label">验证码</text>
+          <text class="form-label">6 位验证码</text>
           <view class="code-row">
-            <input
-              v-model="resetForm.code"
-              class="form-input code-input"
-              type="text"
-              maxlength="10"
-              placeholder="输入 6 位验证码"
-            />
+            <view class="input-shell flex-1">
+              <input
+                v-model="resetForm.code"
+                class="shell-input"
+                type="text"
+                maxlength="10"
+                placeholder="输入 6 位验证码"
+              />
+            </view>
             <button
               class="btn-outline send-code-btn xs-pressable"
               :disabled="sendingResetCode"
@@ -506,25 +750,29 @@ async function submitResetPassword(): Promise<void> {
 
         <view class="form-group">
           <text class="form-label">新密码</text>
-          <input
-            v-model="resetForm.newPassword"
-            class="form-input"
-            type="password"
-            password
-            placeholder="请设置新密码（至少 6 位）"
-          />
+          <view class="input-shell">
+            <input
+              v-model="resetForm.newPassword"
+              class="shell-input"
+              type="password"
+              password
+              placeholder="请设置新密码（至少 6 位）"
+            />
+          </view>
         </view>
 
         <view class="form-group">
           <text class="form-label">确认新密码</text>
-          <input
-            v-model="resetForm.confirmPassword"
-            class="form-input"
-            type="password"
-            password
-            placeholder="请再次输入新密码"
-            @confirm="submitResetPassword"
-          />
+          <view class="input-shell">
+            <input
+              v-model="resetForm.confirmPassword"
+              class="shell-input"
+              type="password"
+              password
+              placeholder="请再次输入新密码"
+              @confirm="submitResetPassword"
+            />
+          </view>
         </view>
 
         <view class="modal-footer">
@@ -574,27 +822,55 @@ async function submitResetPassword(): Promise<void> {
 .login-page {
   min-height: 100vh;
   background-color: var(--bg-page);
-  padding: 20px 16px 32px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  padding-bottom: 32px;
 }
 
-.brand-header {
+.hero-header {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(150deg, #0A4D46 0%, #0F766E 62%, #199488 100%);
+  padding: 24px 16px 46px;
+  border-radius: 0 0 28px 28px;
+  color: #FFFFFF;
+}
+
+.hero-glow {
+  position: absolute;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+}
+
+.hero-glow-a {
+  width: 150px;
+  height: 150px;
+  top: -48px;
+  right: -36px;
+}
+
+.hero-glow-b {
+  width: 110px;
+  height: 110px;
+  bottom: -36px;
+  left: -26px;
+}
+
+.hero-brand-inner {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding: 4px 0 2px;
 }
 
 .hero-frame {
-  width: 96px;
-  height: 96px;
-  border-radius: 28px;
+  width: 78px;
+  height: 78px;
+  border-radius: 24px;
   overflow: hidden;
-  border: 2px solid #D5EAE6;
-  box-shadow: 0 8px 20px rgba(13, 122, 111, 0.14);
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  box-shadow: 0 10px 24px rgba(7, 50, 45, 0.28);
   margin-bottom: 10px;
 }
 
@@ -605,24 +881,37 @@ async function submitResetPassword(): Promise<void> {
 
 .brand-title {
   font-size: 22px;
-  font-weight: 700;
-  color: var(--color-primary-dark);
+  font-weight: 800;
+  color: #FFFFFF;
+  letter-spacing: 0.5px;
 }
 
 .brand-subtitle {
   font-size: 12px;
-  color: var(--text-secondary);
-  margin-top: 2px;
+  color: rgba(255, 255, 255, 0.86);
+  margin-top: 3px;
+}
+
+.login-body {
+  padding: 0 16px;
+  margin-top: -28px;
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .auth-card {
   padding: 16px;
+  border-radius: 18px;
+  box-shadow: 0 10px 28px rgba(17, 24, 22, 0.08);
 }
 
 .mode-tabs {
   display: flex;
-  background-color: #EEF3F1;
-  border-radius: 10px;
+  background-color: #E8F0ED;
+  border-radius: 11px;
   padding: 4px;
   margin-bottom: 16px;
   gap: 4px;
@@ -638,12 +927,12 @@ async function submitResetPassword(): Promise<void> {
   font-weight: 600;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 .mode-tab.is-active {
   background-color: #FFFFFF;
   color: var(--color-primary-dark);
+  font-weight: 700;
   box-shadow: 0 1px 4px rgba(17, 24, 22, 0.08);
 }
 
@@ -658,7 +947,7 @@ async function submitResetPassword(): Promise<void> {
 }
 
 .form-group {
-  margin-bottom: 14px;
+  margin-bottom: 13px;
 }
 
 .label-between {
@@ -670,10 +959,16 @@ async function submitResetPassword(): Promise<void> {
 
 .form-label {
   display: block;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 700;
   color: var(--text-secondary);
   margin-bottom: 6px;
+}
+
+.form-tip {
+  font-size: 11px;
+  color: var(--color-primary);
+  font-weight: 600;
 }
 
 .forgot-link {
@@ -683,25 +978,98 @@ async function submitResetPassword(): Promise<void> {
   cursor: pointer;
 }
 
-.form-input {
-  width: 100%;
+.input-shell {
   height: 42px;
-  background-color: #F9FBFA;
-  border: 1px solid var(--border-line);
-  border-radius: 10px;
-  padding: 0 12px;
+  background-color: #F6F9F8;
+  border: 1px solid #D9E5E0;
+  border-radius: 11px;
+  padding: 0 11px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  box-sizing: border-box;
+}
+
+.input-icon {
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.shell-input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
   font-size: 14px;
   color: var(--text-main);
+  background-color: transparent;
+}
+
+.captcha-text-input {
+  letter-spacing: 2px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.pwd-eye {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  padding: 3px 7px;
+  border-radius: 6px;
+  background-color: #E5F3EF;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.captcha-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.captcha-box {
+  width: 122px;
+  height: 42px;
+  border-radius: 10px;
+  border: 1px solid #C6DED6;
+  background-color: #EDF7F4;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.captcha-img {
+  width: 120px;
+  height: 40px;
+  display: block;
+}
+
+.captcha-loading {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.captcha-refresh-tip {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  font-size: 8px;
+  color: rgba(10, 77, 70, 0.72);
+  background-color: rgba(255, 255, 255, 0.7);
+  padding: 0 3px;
+  border-radius: 4px;
+  line-height: 1.2;
 }
 
 .code-row {
   display: flex;
   gap: 8px;
   align-items: center;
-}
-
-.code-input {
-  flex: 1;
 }
 
 .send-code-btn {
@@ -730,28 +1098,32 @@ async function submitResetPassword(): Promise<void> {
 
 .submit-btn {
   width: 100%;
-  margin-top: 6px;
+  height: 44px;
+  line-height: 44px;
+  font-size: 15px;
+  margin-top: 4px;
 }
 
 .demo-card {
   background-color: #FBFDFC;
+  padding: 13px 14px;
 }
 
 .demo-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  margin-bottom: 5px;
 }
 
 .demo-title {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--color-primary-dark);
 }
 
 .demo-tag {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--color-primary);
   background-color: var(--color-primary-soft);
@@ -761,28 +1133,30 @@ async function submitResetPassword(): Promise<void> {
 
 .demo-desc {
   display: block;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-secondary);
-  margin-bottom: 10px;
+  margin-bottom: 9px;
+  line-height: 1.45;
 }
 
 .demo-btn-row {
   display: flex;
-  flex-direction: column;
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .demo-fill-btn {
+  flex: 1;
   margin: 0;
-  height: 36px;
-  line-height: 34px;
+  height: 34px;
+  line-height: 32px;
   background-color: #FFFFFF;
   border: 1px solid var(--border-line);
   border-radius: 8px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--text-main);
+  padding: 0 6px;
 }
 
 .quick-login-btn {
@@ -790,6 +1164,7 @@ async function submitResetPassword(): Promise<void> {
   height: 38px;
   line-height: 36px;
   font-size: 13px;
+  font-weight: 700;
 }
 
 .disclaimer-wrap {
@@ -803,6 +1178,7 @@ async function submitResetPassword(): Promise<void> {
   font-size: 12px;
   font-weight: 600;
   color: var(--color-primary);
+  padding: 4px 0;
   cursor: pointer;
 }
 
@@ -812,8 +1188,8 @@ async function submitResetPassword(): Promise<void> {
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: 95;
-  background-color: rgba(17, 24, 22, 0.5);
+  z-index: 1000;
+  background-color: rgba(17, 24, 22, 0.56);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -822,8 +1198,8 @@ async function submitResetPassword(): Promise<void> {
 
 .modal-card {
   width: 100%;
-  max-width: 440px;
-  max-height: 86vh;
+  max-width: 420px;
+  max-height: 85vh;
   overflow-y: auto;
   background-color: #FFFFFF;
   border-radius: 14px;
@@ -843,13 +1219,13 @@ async function submitResetPassword(): Promise<void> {
   display: block;
   font-size: 12px;
   color: var(--text-secondary);
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .modal-footer {
   display: flex;
   gap: 10px;
-  margin-top: 8px;
+  margin-top: 6px;
 }
 
 .modal-btn {
@@ -857,14 +1233,13 @@ async function submitResetPassword(): Promise<void> {
 }
 
 .disclaimer-extra {
+  margin-top: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 6px;
 }
 
 .disclaimer-item {
-  display: block;
   font-size: 12px;
   line-height: 1.55;
   color: var(--text-secondary);

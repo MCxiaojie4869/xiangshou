@@ -6,12 +6,14 @@ import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import { useMedicineStore } from "@/stores/medicine";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
+import { goHomeFallback, shouldShowHomeFallback } from "@/utils/nav";
 
 const userStore = useUserStore();
 const medicineStore = useMedicineStore();
 const uiStore = useUiStore();
 
 const ready = ref(false);
+const showHomeFallback = ref(false);
 const editingName = ref(false);
 const familyNameInput = ref("");
 const inviteCodeInput = ref("");
@@ -33,6 +35,7 @@ onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
   uiStore.hydrate();
+  showHomeFallback.value = shouldShowHomeFallback();
   ready.value = true;
   try {
     await Promise.all([userStore.fetchMe(), userStore.fetchFamily()]);
@@ -41,14 +44,6 @@ onShow(async () => {
     // error toast handled by request wrapper
   }
 });
-
-function goBackHub(): void {
-  uni.navigateBack({
-    fail: () => {
-      uni.reLaunch({ url: "/pages/family/index" });
-    },
-  });
-}
 
 function copyInviteCode(): void {
   const code = userStore.family?.invite_code;
@@ -205,8 +200,13 @@ function confirmJoinFamily(): void {
     class="page-shell space-page"
     :class="{ 'is-care-mode': uiStore.careMode }"
   >
-    <view class="nav-back-row" @click="goBackHub">
-      <text class="nav-back-text">‹ 返回我的与家庭</text>
+    <view v-if="showHomeFallback" class="nav-back-row">
+      <text
+        class="nav-back-text"
+        @click="goHomeFallback('/pages/family/index')"
+      >
+        ⌂ 返回我的与家庭
+      </text>
       <text class="nav-sub-tag">家庭空间管理</text>
     </view>
 

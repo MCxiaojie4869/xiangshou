@@ -1,6 +1,7 @@
 import { request } from "@/api/request";
 import type {
   BindContactPayload,
+  CaptchaResponse,
   ChangePasswordPayload,
   LoginCodePayload,
   LoginLogOut,
@@ -13,6 +14,15 @@ import type {
   UpdateProfilePayload,
   UserOut,
 } from "@/api/types";
+
+export function getCaptchaApi(): Promise<CaptchaResponse> {
+  return request<CaptchaResponse>({
+    url: "/api/auth/captcha",
+    method: "GET",
+    skipAuth: true,
+    silentError: true,
+  });
+}
 
 export function registerApi(payload: RegisterPayload): Promise<TokenResponse> {
   return request<TokenResponse>({

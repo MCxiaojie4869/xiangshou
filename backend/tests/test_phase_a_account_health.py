@@ -1,6 +1,10 @@
+import base64
 from datetime import date, timedelta
+import zlib
 
 from fastapi.testclient import TestClient
+
+from app.services import captcha_service
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -14,13 +18,13 @@ def _register(
     phone: str | None = None,
     email: str | None = None,
 ) -> dict:
+    resolved_phone = phone or f"138{zlib.crc32(username.encode('utf-8')) % 100000000:08d}"
     payload = {
         "username": username,
+        "phone": resolved_phone,
         "password": "password123",
         "nickname": nickname or username,
     }
-    if phone:
-        payload["phone"] = phone
     if email:
         payload["email"] = email
     res = client.post("/api/auth/register", json=payload)
@@ -114,10 +118,10 @@ def test_login_lockout_and_reset_password_unlock(client: TestClient):
 def test_bind_contact_code_login_and_login_logs(client: TestClient):
     reg = _register(client, "contact_user", "绑定测试")
     token = reg["access_token"]
-    assert reg["user"]["phone_bound"] is False
+    assert reg["user"]["phone_bound"] is True
     assert reg["user"]["email_bound"] is False
 
-    # Bind phone
+    # Re-bind / update phone
     code_phone = client.post(
         "/api/auth/send-code",
         json={"target": "13922223333", "purpose": "bind_contact"},
@@ -333,3 +337,115 @@ def test_account_deactivation_promotes_member_and_revokes_tokens(client: TestCli
     assert len(fam["members"]) == 1
     assert fam["members"][0]["username"] == "deact_mem"
     assert fam["members"][0]["role"] == "admin"
+
+
+def test_graphic_captcha_generation_and_one_time_verification(client: TestClient):
+    _register(client, "cap_user", "验证码测试", phone="13877778888")
+
+    # Fetch captcha PNG
+    cap_res = client.get("/api/auth/captcha")
+    assert cap_res.status_code == 200, cap_res.text
+    cap_data = cap_res.json()
+    cid = cap_data["captcha_id"]
+    img_url = cap_data["image_base64"]
+    assert cid
+    assert img_url.startswith("data:image/png;base64,")
+    png_bytes = base64.b64decode(img_url.split(",", 1)[1])
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+
+    # Wrong captcha rejected and consumed
+    bad_login = client.post(
+        "/api/auth/login",
+        json={
+            "username": "13877778888",
+            "password": "password123",
+            "captcha_id": cid,
+            "captcha_code": "ZZZZ",
+        },
+    )
+    assert bad_login.status_code == 400
+
+    # Fresh captcha accepted (case-insensitive)
+    cap_res2 = client.get("/api/auth/captcha").json()
+    cid2 = cap_res2["captcha_id"]
+    expected_code, _ = captcha_service._STORE[cid2]
+    ok_login = client.post(
+        "/api/auth/login",
+        json={
+            "username": "13877778888",
+            "password": "password123",
+            "captcha_id": cid2,
+            "captcha_code": expected_code.lower(),
+        },
+    )
+    assert ok_login.status_code == 200, ok_login.text
+
+    # Reusing the same captcha_id fails
+    reuse_login = client.post(
+        "/api/auth/login",
+        json={
+            "username": "13877778888",
+            "password": "password123",
+            "captcha_id": cid2,
+            "captcha_code": expected_code,
+        },
+    )
+    assert reuse_login.status_code == 400
+
+    # send-code with captcha
+    cap_res3 = client.get("/api/auth/captcha").json()
+    cid3 = cap_res3["captcha_id"]
+    code3, _ = captcha_service._STORE[cid3]
+    send_res = client.post(
+        "/api/auth/send-code",
+        json={
+            "target": "13877778888",
+            "purpose": "login",
+            "captcha_id": cid3,
+            "captcha_code": code3,
+        },
+    )
+    assert send_res.status_code == 200, send_res.text
+
+
+def test_phone_required_registration_and_phone_only_flow(client: TestClient):
+    # Missing phone is rejected
+    no_phone = client.post(
+        "/api/auth/register",
+        json={"password": "password123", "nickname": "无手机号"},
+    )
+    assert no_phone.status_code == 422
+
+    # Register with phone + password only (no username supplied) using captcha
+    cap = client.get("/api/auth/captcha").json()
+    cid = cap["captcha_id"]
+    code, _ = captcha_service._STORE[cid]
+    reg_res = client.post(
+        "/api/auth/register",
+        json={
+            "phone": "13966665555",
+            "password": "password123",
+            "nickname": "张妈妈",
+            "captcha_id": cid,
+            "captcha_code": code,
+        },
+    )
+    assert reg_res.status_code == 201, reg_res.text
+    reg_data = reg_res.json()
+    assert reg_data["user"]["username"] == "13966665555"
+    assert reg_data["user"]["phone_bound"] is True
+    assert reg_data["user"]["nickname"] == "张妈妈"
+
+    # Duplicate phone rejected
+    dup_res = client.post(
+        "/api/auth/register",
+        json={"phone": "13966665555", "password": "password123", "nickname": "张妈妈2"},
+    )
+    assert dup_res.status_code == 400
+
+    # Login by phone succeeds
+    login_res = client.post(
+        "/api/auth/login",
+        json={"username": "13966665555", "password": "password123"},
+    )
+    assert login_res.status_code == 200, login_res.text

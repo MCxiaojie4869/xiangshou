@@ -11,6 +11,7 @@ import type { HealthProfileOut, TargetGroup } from "@/api/types";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import { useUserStore } from "@/stores/user";
 import { TARGET_GROUPS } from "@/utils/format";
+import { goHomeFallback, shouldShowHomeFallback } from "@/utils/nav";
 
 const userStore = useUserStore();
 
@@ -41,6 +42,7 @@ const SPECIAL_PRESETS = [
 ];
 
 const ready = ref(false);
+const showHomeFallback = ref(false);
 const loading = ref(false);
 const profiles = ref<HealthProfileOut[]>([]);
 
@@ -66,6 +68,7 @@ const form = reactive({
 onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
+  showHomeFallback.value = shouldShowHomeFallback();
   ready.value = true;
   await loadProfiles();
 });
@@ -203,27 +206,27 @@ function confirmDelete(item: HealthProfileOut): void {
   });
 }
 
-function goBackHub(): void {
-  uni.navigateBack({
-    fail: () => {
-      uni.reLaunch({ url: "/pages/family/index" });
-    },
-  });
-}
 </script>
 
 <template>
   <view v-if="ready" class="page-shell hp-page">
-    <view class="nav-back-row" @click="goBackHub">
-      <text class="nav-back-text">‹ 返回我的与家庭</text>
-      <text class="nav-count-text">共 {{ profiles.length }} 份档案</text>
+    <view v-if="showHomeFallback" class="nav-back-row">
+      <text
+        class="nav-back-text"
+        @click="goHomeFallback('/pages/family/index')"
+      >
+        ⌂ 返回我的与家庭
+      </text>
     </view>
 
     <MedicalDisclaimer variant="card" />
 
     <view class="header-action-card card xs-fade-up">
       <view>
-        <text class="header-title">家庭成员健康档案</text>
+        <view style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+          <text class="header-title">家庭成员健康档案</text>
+          <text class="nav-count-text">共 {{ profiles.length }} 份档案</text>
+        </view>
         <text class="header-sub">
           可为家中老人、儿童创建代管档案，在取药登记时自动提示过敏与禁忌关注项。
         </text>

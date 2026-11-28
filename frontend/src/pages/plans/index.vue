@@ -25,6 +25,7 @@ import { useMedicineStore } from "@/stores/medicine";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import { PRESET_UNITS, formatQty } from "@/utils/format";
+import { goHomeFallback, shouldShowHomeFallback } from "@/utils/nav";
 
 const userStore = useUserStore();
 const medicineStore = useMedicineStore();
@@ -34,6 +35,7 @@ const TIME_SLOT_PRESETS = ["08:00", "12:30", "18:00", "21:30"];
 const FREQUENCY_PRESETS = ["每日一次", "每日两次", "每日三次", "隔日一次"];
 
 const ready = ref(false);
+const showHomeFallback = ref(false);
 const loading = ref(false);
 const showPaused = ref(false);
 const activeScope = ref<"mine" | "family">("mine");
@@ -109,6 +111,7 @@ onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
   uiStore.hydrate();
+  showHomeFallback.value = shouldShowHomeFallback();
   ready.value = true;
   await loadAll();
 });
@@ -132,14 +135,6 @@ async function loadAll(): Promise<void> {
   } finally {
     loading.value = false;
   }
-}
-
-function goBackHome(): void {
-  uni.navigateBack({
-    fail: () => {
-      uni.reLaunch({ url: "/pages/home/index" });
-    },
-  });
 }
 
 function goMedicineDetail(medId: number): void {
@@ -298,7 +293,14 @@ async function toggleShowPaused(): Promise<void> {
     :class="{ 'is-care-mode': uiStore.careMode }"
   >
     <view class="top-bar">
-      <text class="back-link" @click="goBackHome">‹ 返回药箱首页</text>
+      <text
+        v-if="showHomeFallback"
+        class="back-link"
+        @click="goHomeFallback()"
+      >
+        ⌂ 回首页
+      </text>
+      <text v-else class="top-caption">每日提醒与依从打卡</text>
       <button class="btn-primary add-btn xs-pressable" @click="openAddModal">
         + 新增计划
       </button>
@@ -665,6 +667,12 @@ async function toggleShowPaused(): Promise<void> {
   font-weight: 700;
   color: var(--color-primary-dark);
   cursor: pointer;
+}
+
+.top-caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .add-btn {

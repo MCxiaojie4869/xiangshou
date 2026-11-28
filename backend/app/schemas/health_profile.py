@@ -150,6 +150,7 @@ class EmergencyPlanItem(BaseModel):
     med_id: int
     medicine_name: str
     category: str
+    image_url: str | None = None
     dose_amount: float
     dose_unit: str
     time_slot: str
@@ -165,6 +166,7 @@ class EmergencyRecentIntakeItem(BaseModel):
     med_id: int | None = None
     medicine_name: str
     category: str | None = None
+    image_url: str | None = None
     amount: float
     unit: str
     note: str | None = None

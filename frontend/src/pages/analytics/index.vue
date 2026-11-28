@@ -7,10 +7,12 @@ import BatchCleanupModal from "@/components/BatchCleanupModal.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import { useUserStore } from "@/stores/user";
 import { formatQty } from "@/utils/format";
+import { goHomeFallback, shouldShowHomeFallback } from "@/utils/nav";
 
 const userStore = useUserStore();
 
 const ready = ref(false);
+const showHomeFallback = ref(false);
 const loading = ref(false);
 const data = ref<CabinetAnalyticsOut | null>(null);
 const timelineFilter = ref<"all" | "urgent_expired" | "upcoming_31_90">("all");
@@ -54,6 +56,7 @@ const hasTimelineItems = computed(() => visibleBuckets.value.length > 0);
 onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
+  showHomeFallback.value = shouldShowHomeFallback();
   ready.value = true;
   await loadAnalytics();
 });
@@ -81,20 +84,19 @@ function goDetail(medId: number): void {
 function goPlans(): void {
   uni.navigateTo({ url: "/pages/plans/index" });
 }
-
-function goBack(): void {
-  uni.navigateBack({
-    fail: () => {
-      uni.reLaunch({ url: "/pages/home/index" });
-    },
-  });
-}
 </script>
 
 <template>
   <view v-if="ready" class="page-shell analytics-page">
     <view class="nav-top-row">
-      <text class="nav-back-text" @click="goBack">‹ 返回首页</text>
+      <text
+        v-if="showHomeFallback"
+        class="nav-back-text"
+        @click="goHomeFallback()"
+      >
+        ⌂ 回首页
+      </text>
+      <text v-else class="nav-sub-caption">实时效期轴与 7 日依从统计</text>
       <text class="nav-refresh-text" @click="loadAnalytics">
         {{ loading ? "刷新中..." : "↻ 刷新报表" }}
       </text>
@@ -368,6 +370,12 @@ function goBack(): void {
   font-weight: 700;
   color: var(--color-primary-dark);
   cursor: pointer;
+}
+
+.nav-sub-caption {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .loading-card {

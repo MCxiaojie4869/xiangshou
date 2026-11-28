@@ -2,6 +2,7 @@
 import { computed, onUnmounted, reactive, ref } from "vue";
 import { onShow } from "@dcloudio/uni-app";
 import { addBatchApi } from "@/api/batch";
+import { listLocationPhotosApi } from "@/api/family";
 import {
   createMedicineApi,
   updateMedicinePhotoApi,
@@ -11,6 +12,7 @@ import { recognizeBoxApi } from "@/api/recognize";
 import type {
   CatalogCandidateOut,
   ConfidenceLevel,
+  LocationPhotoOut,
   PhotoAnnotationItem,
   TargetGroup,
 } from "@/api/types";
@@ -18,6 +20,10 @@ import AiScanOverlay from "@/components/AiScanOverlay.vue";
 import CandidateSelector from "@/components/CandidateSelector.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
+import OptionPickerModal, {
+  type PickerOptionItem,
+} from "@/components/OptionPickerModal.vue";
+import { useMedicineStore } from "@/stores/medicine";
 import { useRecognizeStore } from "@/stores/recognize";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
@@ -29,11 +35,14 @@ import {
   TARGET_GROUPS,
   addDaysIso,
   computePreviewEffectiveDate,
+  formatQty,
   getTodayIso,
 } from "@/utils/format";
 import { compressImageToBase64 } from "@/utils/image";
+import { getCategoryIcon } from "@/utils/safetyGuides";
 
 const userStore = useUserStore();
+const medicineStore = useMedicineStore();
 const recognizeStore = useRecognizeStore();
 const uiStore = useUiStore();
 
@@ -77,6 +86,12 @@ const selectedCandidateId = ref<number | null>(null);
 const matchedFamilyMedId = ref<number | null>(null);
 const matchedFamilyLocation = ref<string | null>(null);
 const appendToExisting = ref(false);
+
+const locationPhotos = ref<LocationPhotoOut[]>([]);
+const showCategoryPicker = ref(false);
+const showLocationPicker = ref(false);
+const showUnitPicker = ref(false);
+const showMoreFields = ref(false);
 
 const defaultPickerDate = addDaysIso(getTodayIso(), 180);
 
@@ -228,7 +243,80 @@ onShow(async () => {
   uiStore.hydrate();
   ready.value = true;
   hydrateFromStore();
+  if (!medicineStore.dashboard) {
+    medicineStore.fetchDashboard().catch(() => undefined);
+  }
+  listLocationPhotosApi()
+    .then((list) => {
+      locationPhotos.value = list;
+    })
+    .catch(() => undefined);
 });
+
+const locationOptions = computed<string[]>(() => {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const loc of [
+    ...PRESET_LOCATIONS,
+    ...(medicineStore.dashboard?.locations || []),
+    ...locationPhotos.value.map((p) => p.location_name),
+    form.location,
+  ]) {
+    const clean = (loc || "").trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      ordered.push(clean);
+    }
+  }
+  return ordered;
+});
+
+function hasPhotoForLocation(loc: string): boolean {
+  return locationPhotos.value.some((p) => p.location_name === loc);
+}
+
+const categoryPickerOptions = computed<PickerOptionItem[]>(() =>
+  PRESET_CATEGORIES.map((cat) => ({
+    value: cat,
+    label: cat,
+    icon: getCategoryIcon(cat),
+  })),
+);
+
+const locationPickerOptions = computed<PickerOptionItem[]>(() =>
+  locationOptions.value.map((loc) => ({
+    value: loc,
+    label: loc,
+    badge: hasPhotoForLocation(loc) ? "实景图" : undefined,
+  })),
+);
+
+const unitPickerOptions = computed<PickerOptionItem[]>(() =>
+  PRESET_UNITS.map((u) => ({
+    value: u,
+    label: u,
+  })),
+);
+
+const filledMoreFieldsCount = computed(() => {
+  let count = 0;
+  if (form.barcode.trim()) count += 1;
+  if (form.approvalNumber.trim()) count += 1;
+  if (form.note.trim()) count += 1;
+  return count;
+});
+
+const confirmSummaryText = computed(() => {
+  const act = appendToExisting.value && matchedFamilyMedId.value ? "追加批次" : "新建入库";
+  const exp = form.expireDate.trim() || "待填效期";
+  return `${act} · ${form.qty || "1"} ${form.unit || "盒"} · ${exp}`;
+});
+
+function adjustQty(delta: number): void {
+  const cur = Number(form.qty) || 0;
+  const next = Math.max(0.5, Math.round((cur + delta) * 100) / 100);
+  form.qty = formatQty(next);
+}
 
 function hydrateFromStore(): void {
   saveCoverPhoto.value = true;
@@ -693,9 +781,9 @@ async function handleConfirmSubmit(): Promise<void> {
               <text class="cover-toggle-title">保存实拍图为药品实物照</text>
               <text class="cover-toggle-sub">取药打卡时可直接对照确认，防止拿错</text>
             </view>
-            <text class="toggle-pill" :class="{ 'is-on': saveCoverPhoto }">
-              {{ saveCoverPhoto ? "已开启" : "不保存" }}
-            </text>
+            <view class="switch-track" :class="{ 'is-on': saveCoverPhoto }">
+              <view class="switch-thumb" />
+            </view>
           </view>
 
           <view
@@ -824,18 +912,26 @@ async function handleConfirmSubmit(): Promise<void> {
           </view>
         </view>
 
-        <!-- 数量与单位 -->
+        <!-- 数量步进器与单位选择 -->
         <view class="row-2">
-          <view class="field-group flex-1">
+          <view class="field-group" style="flex: 1.35">
             <view class="label-row">
               <text class="field-label">入库数量 *</text>
             </view>
-            <input
-              v-model="form.qty"
-              class="field-input"
-              type="digit"
-              placeholder="如 1"
-            />
+            <view class="stepper-ctrl">
+              <view class="step-btn" @click="adjustQty(-1)">
+                <text class="step-btn-text">-</text>
+              </view>
+              <input
+                v-model="form.qty"
+                class="step-input"
+                type="digit"
+                placeholder="1"
+              />
+              <view class="step-btn" @click="adjustQty(1)">
+                <text class="step-btn-text">+</text>
+              </view>
+            </view>
           </view>
           <view class="field-group flex-1">
             <view class="label-row">
@@ -844,31 +940,21 @@ async function handleConfirmSubmit(): Promise<void> {
                 {{ getFieldBadge("unit").text }}
               </text>
             </view>
-            <input
-              v-model="form.unit"
-              class="field-input"
+            <view
+              class="unit-trigger xs-pressable"
               :class="getFieldBorderClass('unit')"
-              type="text"
-              placeholder="盒/粒/瓶"
-            />
+              data-testid="confirm-unit-picker"
+              @click="showUnitPicker = true"
+            >
+              <text class="unit-trigger-val">{{ form.unit || "盒" }}</text>
+              <text class="unit-trigger-arrow">▾</text>
+            </view>
           </view>
         </view>
 
-        <view class="chip-grid">
-          <text
-            v-for="u in PRESET_UNITS"
-            :key="u"
-            class="select-chip"
-            :class="{ 'is-active': form.unit === u }"
-            @click="form.unit = u"
-          >
-            {{ u }}
-          </text>
-        </view>
-
-        <!-- 开封效期折算 -->
+        <!-- 开封效期折算（滑动开关） -->
         <view class="opened-toggle-row" @click="toggleOpened">
-          <view>
+          <view class="toggle-text-col">
             <text class="toggle-title">是否已开封使用</text>
             <text class="toggle-sub">
               {{
@@ -878,9 +964,9 @@ async function handleConfirmSubmit(): Promise<void> {
               }}
             </text>
           </view>
-          <text class="toggle-pill" :class="{ 'is-on': form.isOpened }">
-            {{ form.isOpened ? "已开封" : "未开封" }}
-          </text>
+          <view class="switch-track" :class="{ 'is-on': form.isOpened }">
+            <view class="switch-thumb" />
+          </view>
         </view>
 
         <view v-if="form.isOpened" class="opened-panel">
@@ -920,48 +1006,51 @@ async function handleConfirmSubmit(): Promise<void> {
           </text>
         </view>
 
-        <!-- 新建药品档案字段（追加已有药品批次时可折叠/跳过，仍展示便于查看） -->
+        <!-- 新建药品档案字段（统一使用单行选择弹窗 + 三段式人群控件） -->
         <template v-if="!appendToExisting || !matchedFamilyMedId">
-          <view class="field-group">
-            <view class="label-row">
-              <text class="field-label">症状分类 *</text>
-              <text class="conf-tag" :class="getFieldBadge('category').cls">
-                {{ getFieldBadge("category").text }}
-              </text>
+          <view
+            class="picker-row-card xs-pressable"
+            :class="getFieldBorderClass('category')"
+            data-testid="confirm-category-picker"
+            @click="showCategoryPicker = true"
+          >
+            <view class="picker-row-left">
+              <view class="label-row">
+                <text class="picker-row-label">症状分类 *</text>
+                <text class="conf-tag" :class="getFieldBadge('category').cls">
+                  {{ getFieldBadge("category").text }}
+                </text>
+              </view>
+              <view class="picker-val-wrap">
+                <image
+                  :src="getCategoryIcon(form.category)"
+                  mode="aspectFit"
+                  class="picker-cat-icon"
+                />
+                <text class="picker-row-val">{{ form.category }}</text>
+              </view>
             </view>
-            <input
-              v-model="form.category"
-              class="field-input"
-              :class="getFieldBorderClass('category')"
-              type="text"
-            />
-            <view class="chip-grid">
-              <text
-                v-for="cat in PRESET_CATEGORIES"
-                :key="cat"
-                class="select-chip"
-                :class="{ 'is-active': form.category === cat }"
-                @click="form.category = cat"
-              >
-                {{ cat }}
-              </text>
-            </view>
+            <text class="picker-row-arrow">选择 ›</text>
           </view>
 
-          <view class="field-group">
-            <text class="field-label">药箱存放位置 *</text>
-            <input v-model="form.location" class="field-input" type="text" />
-            <view class="chip-grid">
-              <text
-                v-for="loc in PRESET_LOCATIONS"
-                :key="loc"
-                class="select-chip"
-                :class="{ 'is-active': form.location === loc }"
-                @click="form.location = loc"
-              >
-                {{ loc }}
-              </text>
+          <view
+            class="picker-row-card xs-pressable"
+            data-testid="confirm-location-picker"
+            @click="showLocationPicker = true"
+          >
+            <view class="picker-row-left">
+              <text class="picker-row-label">药箱存放位置 *</text>
+              <view class="picker-val-wrap">
+                <text class="picker-row-val">📍 {{ form.location }}</text>
+                <text
+                  v-if="hasPhotoForLocation(form.location)"
+                  class="loc-photo-pill"
+                >
+                  实景图
+                </text>
+              </view>
             </view>
+            <text class="picker-row-arrow">选择 ›</text>
           </view>
 
           <view class="field-group">
@@ -971,63 +1060,129 @@ async function handleConfirmSubmit(): Promise<void> {
                 {{ getFieldBadge("targetGroup").text }}
               </text>
             </view>
-            <view class="chip-grid">
-              <text
+            <view class="seg-track">
+              <view
                 v-for="tg in TARGET_GROUPS"
                 :key="tg"
-                class="select-chip"
+                class="seg-item"
                 :class="{ 'is-active': form.targetGroup === tg }"
                 @click="form.targetGroup = tg"
               >
-                {{ tg }}
-              </text>
+                <text class="seg-text">{{ tg }}</text>
+              </view>
             </view>
           </view>
         </template>
 
-        <view class="row-2">
-          <view class="field-group flex-1">
-            <view class="label-row">
-              <text class="field-label">69 条码</text>
-              <text class="conf-tag" :class="getFieldBadge('barcode').cls">
-                {{ getFieldBadge("barcode").text }}
+        <!-- 可折叠专业信息抽屉（69条码 / 国药准字 / 入库备注） -->
+        <view class="more-drawer">
+          <view
+            class="more-head"
+            data-testid="confirm-more-toggle"
+            @click="showMoreFields = !showMoreFields"
+          >
+            <view class="more-head-left">
+              <text class="more-title">更多专业信息（69码 / 准字 / 备注）</text>
+              <text v-if="filledMoreFieldsCount > 0" class="more-badge">
+                已识别 {{ filledMoreFieldsCount }} 项
               </text>
             </view>
-            <input v-model="form.barcode" class="field-input" type="text" placeholder="选填" />
+            <text class="more-link">
+              {{ showMoreFields ? "收起 ▴" : "核对/修改 ▾" }}
+            </text>
           </view>
-          <view class="field-group flex-1">
-            <view class="label-row">
-              <text class="field-label">国药准字</text>
-              <text class="conf-tag" :class="getFieldBadge('approvalNumber').cls">
-                {{ getFieldBadge("approvalNumber").text }}
-              </text>
-            </view>
-            <input v-model="form.approvalNumber" class="field-input" type="text" placeholder="选填" />
-          </view>
-        </view>
 
-        <view class="field-group">
-          <text class="field-label">入库备注（选填）</text>
-          <input
-            v-model="form.note"
-            class="field-input"
-            type="text"
-            placeholder="如：核对实拍药盒后入库"
-          />
+          <text
+            v-if="!showMoreFields"
+            class="more-preview"
+            @click="showMoreFields = true"
+          >
+            {{
+              [
+                form.barcode ? `条码 ${form.barcode}` : '',
+                form.approvalNumber || '',
+                form.note ? '含备注' : '',
+              ]
+                .filter(Boolean)
+                .join(' · ') || '暂无已识别的条码或准字（点击可手动补充）'
+            }}
+          </text>
+
+          <view v-if="showMoreFields" class="more-body">
+            <view class="row-2">
+              <view class="field-group flex-1">
+                <view class="label-row">
+                  <text class="field-label">69 条码</text>
+                  <text class="conf-tag" :class="getFieldBadge('barcode').cls">
+                    {{ getFieldBadge("barcode").text }}
+                  </text>
+                </view>
+                <input v-model="form.barcode" class="field-input" type="text" placeholder="选填" />
+              </view>
+              <view class="field-group flex-1">
+                <view class="label-row">
+                  <text class="field-label">国药准字</text>
+                  <text class="conf-tag" :class="getFieldBadge('approvalNumber').cls">
+                    {{ getFieldBadge("approvalNumber").text }}
+                  </text>
+                </view>
+                <input v-model="form.approvalNumber" class="field-input" type="text" placeholder="选填" />
+              </view>
+            </view>
+
+            <view class="field-group">
+              <text class="field-label">入库备注（选填）</text>
+              <input
+                v-model="form.note"
+                class="field-input"
+                type="text"
+                placeholder="如：核对实拍药盒后入库"
+              />
+            </view>
+          </view>
         </view>
       </view>
 
       <!-- 强制人工核对确认提交栏 -->
       <view class="confirm-footer">
+        <text class="confirm-footer-summary">{{ confirmSummaryText }}</text>
         <button
           class="btn-primary confirm-submit-btn xs-pressable"
           :disabled="submitting"
           @click="handleConfirmSubmit"
         >
-          {{ submitting ? "正在提交入库..." : "已核对药名与有效期，确认入库" }}
+          {{ submitting ? "提交中..." : "核对无误，确认入库" }}
         </button>
       </view>
     </template>
+
+    <OptionPickerModal
+      v-model:visible="showCategoryPicker"
+      v-model="form.category"
+      title="选择症状分类"
+      layout="grid"
+      :options="categoryPickerOptions"
+      custom-placeholder="输入自定义症状分类..."
+    />
+
+    <OptionPickerModal
+      v-model:visible="showLocationPicker"
+      v-model="form.location"
+      title="选择药箱存放位置"
+      subtitle="含家庭已有分区与实景照标记"
+      layout="list"
+      :options="locationPickerOptions"
+      custom-placeholder="输入自定义存放位置..."
+    />
+
+    <OptionPickerModal
+      v-model:visible="showUnitPicker"
+      v-model="form.unit"
+      title="选择库存单位"
+      layout="grid"
+      :options="unitPickerOptions"
+      custom-placeholder="输入自定义单位..."
+    />
 
     <AiScanOverlay
       :visible="supplementing"
@@ -1418,6 +1573,11 @@ async function handleConfirmSubmit(): Promise<void> {
   padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
   background-color: #FFFFFF;
   border-top: 1px solid var(--border-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  box-shadow: 0 -4px 16px rgba(17, 24, 22, 0.08);
 }
 
 /* #ifdef H5 */
@@ -1430,11 +1590,267 @@ async function handleConfirmSubmit(): Promise<void> {
 }
 /* #endif */
 
+.confirm-footer-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .confirm-submit-btn {
-  width: 100%;
-  height: 44px;
-  line-height: 44px;
-  font-size: 15px;
+  height: 40px;
+  line-height: 40px;
+  font-size: 14px;
+  padding: 0 18px;
+  flex-shrink: 0;
+}
+
+.toggle-text-col {
+  flex: 1;
+  min-width: 0;
+}
+
+.switch-track {
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  background-color: #CBD7D2;
+  padding: 2px;
+  display: flex;
+  align-items: center;
+  transition: background-color 0.2s ease;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.switch-track.is-on {
+  background-color: var(--color-primary);
+  justify-content: flex-end;
+}
+
+.switch-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background-color: #FFFFFF;
+  box-shadow: 0 1px 3px rgba(17, 24, 22, 0.22);
+}
+
+.stepper-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.step-btn {
+  width: 34px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid #C8DDD7;
+  background-color: #F4F9F7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.step-btn-text {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  line-height: 1;
+}
+
+.step-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  background-color: #F9FBFA;
+  border: 1px solid var(--border-line);
+  border-radius: 8px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.unit-trigger {
+  height: 36px;
+  background-color: #F7FAF9;
+  border: 1px solid #DCE7E3;
+  border-radius: 8px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+
+.unit-trigger-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.unit-trigger-arrow {
+  font-size: 12px;
+  color: var(--color-primary);
+}
+
+.picker-row-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: #F7FAF9;
+  border: 1px solid #DCE7E3;
+  cursor: pointer;
+}
+
+.picker-row-left {
+  flex: 1;
+  min-width: 0;
+}
+
+.picker-row-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.picker-val-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.picker-cat-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.picker-row-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.loc-photo-pill {
+  font-size: 10px;
+  font-weight: 700;
+  color: #0F766E;
+  background-color: #DDF3EE;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.picker-row-arrow {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.seg-track {
+  display: flex;
+  background-color: #E8F0ED;
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.seg-item {
+  flex: 1;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.seg-item.is-active {
+  background-color: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(17, 24, 22, 0.08);
+}
+
+.seg-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.seg-item.is-active .seg-text {
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.more-drawer {
+  border-top: 1px solid #E9F0ED;
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.more-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.more-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.more-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.more-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  background-color: var(--color-primary-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.more-link {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.more-preview {
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .multi-thumb-strip {

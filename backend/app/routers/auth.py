@@ -19,6 +19,7 @@ from app.schemas.auth import (
     EMAIL_PATTERN,
     PHONE_PATTERN,
     BindContactRequest,
+    CaptchaResponse,
     ChangePasswordRequest,
     DeactivateAccountRequest,
     FamilyBrief,
@@ -34,6 +35,10 @@ from app.schemas.auth import (
     TokenResponse,
     UpdateProfileRequest,
     UserOut,
+)
+from app.services.captcha_service import (
+    create_captcha,
+    verify_and_consume_captcha,
 )
 from app.security import (
     create_access_token,
@@ -128,25 +133,51 @@ def _issue_session_tokens(
     )
 
 
+def _verify_captcha_if_present(
+    captcha_id: str | None,
+    captcha_code: str | None,
+) -> None:
+    if captcha_id is not None or captcha_code is not None:
+        if not verify_and_consume_captcha(captcha_id, captcha_code):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="图形验证码错误或已过期，请点击图片刷新重试",
+            )
+
+
+@router.get("/captcha", response_model=CaptchaResponse)
+def get_graphic_captcha() -> CaptchaResponse:
+    """Issue a 4-character alphanumeric graphic captcha PNG as base64 data URL."""
+    captcha_id, _code, image_base64, expires_in = create_captcha()
+    return CaptchaResponse(
+        captcha_id=captcha_id,
+        image_base64=image_base64,
+        expires_in=expires_in,
+    )
+
+
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def register(
     payload: RegisterRequest,
     request: Request,
     db: Session = Depends(get_db),
 ) -> TokenResponse:
-    """Register a new user and automatically create a default family cabinet and health profile."""
-    existing = db.scalar(select(User.id).where(User.username == payload.username))
+    """Register a new user (11-digit phone required) and create default family cabinet."""
+    _verify_captcha_if_present(payload.captcha_id, payload.captcha_code)
+
+    dup_phone = db.scalar(
+        select(User.id).where(User.phone == payload.phone, User.is_active == True)  # noqa: E712
+    )
+    if dup_phone is not None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该手机号已被注册")
+
+    resolved_username = payload.username or payload.phone
+    existing = db.scalar(select(User.id).where(User.username == resolved_username))
     if existing is not None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="用户名已存在",
         )
-    if payload.phone:
-        dup_phone = db.scalar(
-            select(User.id).where(User.phone == payload.phone, User.is_active == True)  # noqa: E712
-        )
-        if dup_phone is not None:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该手机号已被注册")
     if payload.email:
         dup_email = db.scalar(
             select(User.id).where(User.email == payload.email, User.is_active == True)  # noqa: E712
@@ -154,7 +185,9 @@ def register(
         if dup_email is not None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该邮箱已被注册")
 
-    nickname = payload.nickname or payload.username
+    nickname = payload.nickname or (
+        payload.username if payload.username else f"用户{payload.phone[-4:]}"
+    )
     family = Family(
         name=f"{nickname}的家庭药箱",
         invite_code=generate_invite_code(db),
@@ -163,7 +196,7 @@ def register(
     db.flush()
 
     user = User(
-        username=payload.username,
+        username=resolved_username,
         password_hash=hash_password(payload.password),
         nickname=nickname,
         phone=payload.phone,
@@ -197,7 +230,8 @@ def login(
     request: Request,
     db: Session = Depends(get_db),
 ) -> TokenResponse:
-    """Authenticate by username/phone/email + password with brute-force lockout protection."""
+    """Authenticate by phone/email/username + password with brute-force lockout protection."""
+    _verify_captcha_if_present(payload.captcha_id, payload.captcha_code)
     ident = payload.username.strip()
     user = db.scalar(
         select(User)
@@ -359,6 +393,7 @@ def send_verification_code(
     db: Session = Depends(get_db),
 ) -> SendCodeResponse:
     """Generate a 5-minute 6-digit verification code for login, password reset, or contact binding."""
+    _verify_captcha_if_present(payload.captcha_id, payload.captcha_code)
     raw = payload.target.strip()
     if PHONE_PATTERN.match(raw):
         kind = "phone"

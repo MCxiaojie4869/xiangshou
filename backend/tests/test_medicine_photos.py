@@ -1,5 +1,6 @@
 import base64
 from pathlib import Path
+import zlib
 
 from fastapi.testclient import TestClient
 
@@ -12,9 +13,10 @@ TINY_PNG_B64 = "data:image/png;base64," + base64.b64encode(TINY_PNG_BYTES).decod
 
 
 def _register_user(client: TestClient, username: str = "photo_tester") -> dict[str, str]:
+    phone = f"138{zlib.crc32(username.encode('utf-8')) % 100000000:08d}"
     res = client.post(
         "/api/auth/register",
-        json={"username": username, "password": "password123", "nickname": "照片测试员"},
+        json={"username": username, "phone": phone, "password": "password123", "nickname": "照片测试员"},
     )
     assert res.status_code == 201, res.text
     token = res.json()["access_token"]

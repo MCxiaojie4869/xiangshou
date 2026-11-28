@@ -16,7 +16,12 @@ def test_end_to_end_api_flow(client):
     # 2. Register admin -> login -> /api/auth/me -> /api/family
     reg_admin = client.post(
         "/api/auth/register",
-        json={"username": "alice", "password": "password123", "nickname": "Alice"},
+        json={
+            "username": "alice",
+            "phone": "13800010001",
+            "password": "password123",
+            "nickname": "Alice",
+        },
     )
     assert reg_admin.status_code == 201
     admin_data = reg_admin.json()
@@ -42,7 +47,12 @@ def test_end_to_end_api_flow(client):
     # 3. Register member -> join admin's family via invite code; outsider remains isolated
     reg_member = client.post(
         "/api/auth/register",
-        json={"username": "bob", "password": "password123", "nickname": "Bob"},
+        json={
+            "username": "bob",
+            "phone": "13800010002",
+            "password": "password123",
+            "nickname": "Bob",
+        },
     )
     assert reg_member.status_code == 201
     member_token = reg_member.json()["access_token"]
@@ -58,7 +68,12 @@ def test_end_to_end_api_flow(client):
 
     reg_outsider = client.post(
         "/api/auth/register",
-        json={"username": "charlie", "password": "password123", "nickname": "Charlie"},
+        json={
+            "username": "charlie",
+            "phone": "13800010003",
+            "password": "password123",
+            "nickname": "Charlie",
+        },
     )
     assert reg_outsider.status_code == 201
     outsider_token = reg_outsider.json()["access_token"]

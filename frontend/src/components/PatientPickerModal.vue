@@ -7,11 +7,21 @@ defineOptions({
   },
 });
 
-const props = defineProps<{
-  visible: boolean;
-  profiles: HealthProfileOut[];
-  modelValue: number | null;
-}>();
+const props = withDefaults(
+  defineProps<{
+    visible: boolean;
+    profiles: HealthProfileOut[];
+    modelValue: number | null;
+    allowFamilyAll?: boolean;
+    title?: string;
+    subtitle?: string;
+  }>(),
+  {
+    allowFamilyAll: true,
+    title: "选择当前关注用药人",
+    subtitle: "AI 问答与安全核查将自动联动该成员的过敏史、慢病与人群禁忌",
+  },
+);
 
 const emit = defineEmits<{
   "update:visible": [val: boolean];
@@ -38,10 +48,8 @@ function avatarInitial(name: string): string {
     <view class="sheet-card xs-pop-in" @click.stop>
       <view class="sheet-head">
         <view>
-          <text class="sheet-title">选择当前关注用药人</text>
-          <text class="sheet-sub">
-            AI 问答与安全核查将自动联动该成员的过敏史、慢病与人群禁忌
-          </text>
+          <text class="sheet-title">{{ title }}</text>
+          <text class="sheet-sub">{{ subtitle }}</text>
         </view>
         <text class="sheet-close" @click="close">关闭</text>
       </view>
@@ -49,6 +57,7 @@ function avatarInitial(name: string): string {
       <scroll-view scroll-y class="sheet-scroll">
         <view class="patient-opt-list">
           <view
+            v-if="allowFamilyAll"
             class="patient-opt-row"
             :class="{ 'is-selected': modelValue === null }"
             data-testid="patient-opt-all"

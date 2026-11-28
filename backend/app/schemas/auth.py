@@ -35,22 +35,49 @@ def _clean_optional_email(value: str | None) -> str | None:
     return cleaned
 
 
-class RegisterRequest(BaseModel):
-    """User registration request payload."""
+class CaptchaResponse(BaseModel):
+    """4-character alphanumeric graphic captcha image payload."""
 
-    username: str = Field(min_length=3, max_length=50)
+    captcha_id: str
+    image_base64: str
+    expires_in: int = 300
+
+
+class RegisterRequest(BaseModel):
+    """User registration request payload (11-digit phone required)."""
+
+    phone: str = Field(min_length=11, max_length=20)
     password: str = Field(min_length=6, max_length=100)
+    username: str | None = Field(default=None, max_length=50)
     nickname: str | None = Field(default=None, max_length=50)
-    phone: str | None = Field(default=None, max_length=20)
     email: str | None = Field(default=None, max_length=120)
     relation_label: str | None = Field(default=None, max_length=30)
+    captcha_id: str | None = Field(default=None, max_length=64)
+    captcha_code: str | None = Field(default=None, max_length=12)
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        if not isinstance(value, str):
+            raise ValueError("请输入正确的 11 位中国大陆手机号")
+        cleaned = value.strip()
+        if not PHONE_PATTERN.match(cleaned):
+            raise ValueError("请输入正确的 11 位中国大陆手机号")
+        return cleaned
 
     @field_validator("username", mode="before")
     @classmethod
-    def strip_username(cls, value: str) -> str:
-        if isinstance(value, str):
-            return value.strip()
-        return value
+    def strip_username(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("用户名格式无效")
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) < 3:
+            raise ValueError("用户名至少需要 3 个字符")
+        return cleaned
 
     @field_validator("nickname", "relation_label", mode="before")
     @classmethod
@@ -60,11 +87,6 @@ class RegisterRequest(BaseModel):
             return stripped or None
         return value
 
-    @field_validator("phone", mode="before")
-    @classmethod
-    def validate_phone(cls, value: str | None) -> str | None:
-        return _clean_optional_phone(value)
-
     @field_validator("email", mode="before")
     @classmethod
     def validate_email(cls, value: str | None) -> str | None:
@@ -72,10 +94,12 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    """User login request payload (supports username, bound phone, or bound email)."""
+    """User login request payload (supports phone, email, or legacy username)."""
 
     username: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=1, max_length=100)
+    captcha_id: str | None = Field(default=None, max_length=64)
+    captcha_code: str | None = Field(default=None, max_length=12)
 
     @field_validator("username", mode="before")
     @classmethod
@@ -146,6 +170,8 @@ class SendCodeRequest(BaseModel):
 
     target: str = Field(min_length=3, max_length=120)
     purpose: Literal["login", "reset_password", "bind_contact"]
+    captcha_id: str | None = Field(default=None, max_length=64)
+    captcha_code: str | None = Field(default=None, max_length=12)
 
     @field_validator("target", mode="before")
     @classmethod

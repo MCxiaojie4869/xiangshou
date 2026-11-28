@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+import zlib
 
 from fastapi.testclient import TestClient
 
@@ -13,9 +14,10 @@ def _auth(token: str) -> dict[str, str]:
 
 
 def _register(client: TestClient, username: str) -> dict:
+    phone = f"138{zlib.crc32(username.encode('utf-8')) % 100000000:08d}"
     res = client.post(
         "/api/auth/register",
-        json={"username": username, "password": "password123", "nickname": username},
+        json={"username": username, "phone": phone, "password": "password123", "nickname": username},
     )
     assert res.status_code == 201, res.text
     return res.json()

@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+import zlib
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -15,9 +16,10 @@ from app.services.expiry_engine import STATUS_EXPIRED, STATUS_SAFE
 
 
 def _register_and_auth(client: TestClient, username: str = "phase3user") -> dict[str, str]:
+    phone = f"138{zlib.crc32(username.encode('utf-8')) % 100000000:08d}"
     res = client.post(
         "/api/auth/register",
-        json={"username": username, "password": "password123", "nickname": "测试用户"},
+        json={"username": username, "phone": phone, "password": "password123", "nickname": "测试用户"},
     )
     assert res.status_code == 201
     token = res.json()["access_token"]

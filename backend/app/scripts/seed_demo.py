@@ -1,6 +1,8 @@
 import argparse
 from datetime import date, datetime, timedelta
 import json
+from pathlib import Path
+import shutil
 
 from sqlalchemy import select
 
@@ -9,6 +11,7 @@ from app.models.auth_security import LoginLog
 from app.models.batch import Batch
 from app.models.family import Family
 from app.models.health_profile import HealthProfile
+from app.models.location_photo import LocationPhoto
 from app.models.medication_plan import MedicationCheckin, MedicationPlan
 from app.models.medicine import Medicine
 from app.models.usage_log import UsageLog
@@ -22,10 +25,29 @@ from app.services.expiry_engine import (
     STATUS_WARNING,
     compute_expiry_info,
 )
+from app.services.media_storage import (
+    LOCATION_UPLOADS_DIR,
+    MEDICINE_UPLOADS_DIR,
+    ensure_upload_dirs,
+)
+
+DEMO_ASSETS_DIR = Path(__file__).resolve().parent / "demo_assets"
+
+
+def _install_demo_photo(kind: str, filename: str) -> str | None:
+    """Copy a bundled demo JPEG into backend/uploads/{kind}/ and return its static URL."""
+    src = DEMO_ASSETS_DIR / kind / filename
+    if not src.exists():
+        return None
+    ensure_upload_dirs()
+    dest_dir = MEDICINE_UPLOADS_DIR if kind == "medicines" else LOCATION_UPLOADS_DIR
+    dest_name = f"demo_{filename}"
+    shutil.copy2(src, dest_dir / dest_name)
+    return f"/uploads/{kind}/{dest_name}"
 
 
 def seed_demo_data(reset: bool = False) -> None:
-    """Populate demo users, shared family, 18 household medicines, batches, and logs."""
+    """Populate demo users, shared family, 30 medicines with photos/pins, locations, plans, and logs."""
     import app.models  # noqa: F401
 
     if reset:
@@ -47,7 +69,7 @@ def seed_demo_data(reset: bool = False) -> None:
             )
             return
 
-        family = Family(name="箱守演示家庭", invite_code="XS2026")
+        family = Family(name="箱守演示家庭", invite_code="XS2026", warning_days=90)
         db.add(family)
         db.flush()
 
@@ -85,6 +107,7 @@ def seed_demo_data(reset: bool = False) -> None:
             name=admin_user.nickname,
             relation="家庭管家",
             gender="男",
+            birth_date=date(1988, 4, 12),
             age_group="成人通用",
             allergies=json.dumps(["头孢类"], ensure_ascii=False),
             chronic_conditions=json.dumps([], ensure_ascii=False),
@@ -98,6 +121,7 @@ def seed_demo_data(reset: bool = False) -> None:
             name=member_user.nickname,
             relation="妈妈",
             gender="女",
+            birth_date=date(1990, 8, 22),
             age_group="成人通用",
             allergies=json.dumps([], ensure_ascii=False),
             chronic_conditions=json.dumps(["过敏性鼻炎"], ensure_ascii=False),
@@ -114,9 +138,9 @@ def seed_demo_data(reset: bool = False) -> None:
             birth_date=date(1952, 6, 15),
             age_group="老人慢病",
             allergies=json.dumps(["磺胺类"], ensure_ascii=False),
-            chronic_conditions=json.dumps(["高血压", "冠心病"], ensure_ascii=False),
+            chronic_conditions=json.dumps(["高血压", "冠心病", "2型糖尿病"], ensure_ascii=False),
             special_status="慢病长期规律服药",
-            notes="重点关注降压与心脏急救药品库存及效期",
+            notes="重点关注降压、控糖与心脏急救药品库存及效期",
             is_managed=True,
         )
         child_profile = HealthProfile(
@@ -158,8 +182,8 @@ def seed_demo_data(reset: bool = False) -> None:
         )
         db.flush()
 
-        # 18 typical household medicines covering all categories, target groups,
-        # expiry statuses, opened shelf-life conversion, FEFO multi-batch, and restock.
+        # 30 typical Chinese household medicines spanning all categories, locations,
+        # target groups, expiry buckets, opened shelf-life, photos, and pin annotations.
         medicine_specs = [
             {
                 "name": "布洛芬缓释胶囊",
@@ -169,6 +193,18 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "客厅药箱",
                 "target_group": "成人通用",
                 "min_stock": 10,
+                "photo_file": "fenbide.jpg",
+                "pins": [
+                    {"id": "p_ib1", "x": 30.0, "y": 42.0, "label": "高烧>38.5℃再吃 · 饭后1粒", "color": "red", "scale": 1.1},
+                    {"id": "p_ib2", "x": 74.0, "y": 68.0, "label": "成人止痛退热主力", "color": "teal", "scale": 0.95},
+                ],
+                "leaflet": {
+                    "indications": "用于缓解轻至中度疼痛（头痛、关节痛、牙痛、痛经）及感冒引起的发热。",
+                    "dosage": "口服，成人一次 1 粒，一日 2 次（早晚各一次），整粒吞服勿咀嚼。",
+                    "contraindications": "对阿司匹林或其他非甾体抗炎药过敏、活动期胃溃疡患者禁用；避免饮酒。",
+                    "storage": "遮光、密封，于 25℃ 以下干燥处保存。",
+                    "updated_at": today.isoformat(),
+                },
                 "batches": [
                     {"qty": 6.0, "unit": "粒", "expire_offset": -15, "note": "旧批号过期胶囊"},
                     {"qty": 10.0, "unit": "粒", "expire_offset": 12, "note": "上月购入临近效期"},
@@ -183,6 +219,18 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "冰箱冷藏层",
                 "target_group": "成人通用",
                 "min_stock": 1,
+                "photo_file": "eyedrop_sodium.jpg",
+                "pins": [
+                    {"id": "p_ey1", "x": 54.0, "y": 32.0, "label": "开封后仅28天有效", "color": "amber", "scale": 1.15},
+                    {"id": "p_ey2", "x": 32.0, "y": 72.0, "label": "用完放回冰箱门上层", "color": "blue", "scale": 0.95},
+                ],
+                "leaflet": {
+                    "indications": "缓解干燥综合征、干眼症及长时间用眼引起的眼部干涩、烧灼或异物感。",
+                    "dosage": "滴眼，一次 1 滴，一日 5～6 次；滴瓶口勿接触睫毛或眼睑。",
+                    "contraindications": "对本品任一成分过敏者禁用；戴软性隐形眼镜滴用前请先摘镜。",
+                    "storage": "室温或冷藏避光保存，开封 4 周（28 天）后未用完须丢弃。",
+                    "updated_at": today.isoformat(),
+                },
                 "batches": [
                     {
                         "qty": 1.0,
@@ -227,6 +275,11 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "儿童药箱",
                 "target_group": "儿童专用",
                 "min_stock": 1,
+                "photo_file": "meilin.jpg",
+                "pins": [
+                    {"id": "p_ml1", "x": 36.0, "y": 48.0, "label": "乐乐专用 · 摇匀后按体重喂", "color": "blue", "scale": 1.1},
+                    {"id": "p_ml2", "x": 74.0, "y": 60.0, "label": "开封30天内用完", "color": "amber", "scale": 1.0},
+                ],
                 "batches": [
                     {
                         "qty": 1.0,
@@ -252,6 +305,10 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "客厅药箱",
                 "target_group": "成人通用",
                 "min_stock": 5,
+                "photo_file": "mengtuoshi.jpg",
+                "pins": [
+                    {"id": "p_mt1", "x": 45.0, "y": 52.0, "label": "温水冲服 · 与其他药错开2h", "color": "teal", "scale": 1.05},
+                ],
                 "batches": [
                     {"qty": 4.0, "unit": "袋", "expire_offset": 25, "note": "零散待优先消耗"},
                     {"qty": 10.0, "unit": "袋", "expire_offset": 300, "note": "整盒补充"},
@@ -265,6 +322,10 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "客厅药箱",
                 "target_group": "成人通用",
                 "min_stock": 12,
+                "photo_file": "lianhua.jpg",
+                "pins": [
+                    {"id": "p_lh1", "x": 46.0, "y": 46.0, "label": "风热感冒初期 · 一次4粒", "color": "teal", "scale": 1.0},
+                ],
                 "batches": [
                     {"qty": 12.0, "unit": "粒", "expire_offset": 55, "note": "余半盒临期关注"},
                     {"qty": 24.0, "unit": "粒", "expire_offset": 210, "note": "新盒入库"},
@@ -278,6 +339,11 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "老人卧室药盒",
                 "target_group": "老人慢病",
                 "min_stock": 14,
+                "photo_file": "anludiping.jpg",
+                "pins": [
+                    {"id": "p_al1", "x": 38.0, "y": 40.0, "label": "爸爸/爷爷降压 · 早饭后1片", "color": "blue", "scale": 1.15},
+                    {"id": "p_al2", "x": 72.0, "y": 64.0, "label": "每日不可漏服", "color": "red", "scale": 1.0},
+                ],
                 "batches": [
                     {"qty": 14.0, "unit": "片", "expire_offset": 45, "note": "两周降压药余量"},
                     {"qty": 28.0, "unit": "片", "expire_offset": 320, "note": "常规月度储备"},
@@ -291,6 +357,10 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "客厅药箱",
                 "target_group": "成人通用",
                 "min_stock": 1,
+                "photo_file": "dianfu.jpg",
+                "pins": [
+                    {"id": "p_df1", "x": 38.0, "y": 54.0, "label": "仅限外用 · 切勿口服", "color": "red", "scale": 1.1},
+                ],
                 "batches": [
                     {
                         "qty": 2.0,
@@ -322,6 +392,11 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "冰箱冷藏层",
                 "target_group": "儿童专用",
                 "min_stock": 6,
+                "photo_file": "shuangqiganjun.jpg",
+                "pins": [
+                    {"id": "p_sq1", "x": 50.0, "y": 46.0, "label": "40℃以下温水冲服", "color": "teal", "scale": 1.05},
+                    {"id": "p_sq2", "x": 68.0, "y": 72.0, "label": "2~8℃冷藏保存", "color": "blue", "scale": 0.95},
+                ],
                 "batches": [
                     {"qty": 6.0, "unit": "袋", "expire_offset": 150, "note": "冷藏益生菌"},
                 ],
@@ -358,6 +433,10 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "老人卧室药盒",
                 "target_group": "老人慢病",
                 "min_stock": 2,
+                "photo_file": "asipilin.jpg",
+                "pins": [
+                    {"id": "p_as1", "x": 42.0, "y": 48.0, "label": "整片吞服勿掰开 · 老人慢病", "color": "red", "scale": 1.05},
+                ],
                 "batches": [
                     {"qty": 1.0, "unit": "盒", "expire_offset": 180, "note": "低库存触发补货"},
                 ],
@@ -382,6 +461,10 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "客厅药箱",
                 "target_group": "成人通用",
                 "min_stock": 6,
+                "photo_file": "lvleitading.jpg",
+                "pins": [
+                    {"id": "p_ll1", "x": 44.0, "y": 45.0, "label": "妈妈鼻炎 · 睡前1片", "color": "blue", "scale": 1.0},
+                ],
                 "batches": [
                     {"qty": 12.0, "unit": "片", "expire_offset": 260, "note": "换季抗过敏常备"},
                 ],
@@ -418,8 +501,185 @@ def seed_demo_data(reset: bool = False) -> None:
                 "location": "餐厅营养角",
                 "target_group": "成人通用",
                 "min_stock": 1,
+                "photo_file": "vit_c.jpg",
+                "pins": [
+                    {"id": "p_vc1", "x": 40.0, "y": 48.0, "label": "泡水溶解后再喝 · 勿直接吞", "color": "amber", "scale": 1.0},
+                ],
                 "batches": [
                     {"qty": 3.0, "unit": "管", "expire_offset": 120, "note": "日常维C补充"},
+                ],
+            },
+            # --- 12 additional household medicines for richer demo density ---
+            {
+                "name": "999感冒灵颗粒",
+                "barcode": "6901234561015",
+                "approval_number": "国药准字Z44021940",
+                "category": "感冒解热",
+                "location": "客厅药箱",
+                "target_group": "成人通用",
+                "min_stock": 1,
+                "photo_file": "999_ganmaoling.jpg",
+                "pins": [
+                    {"id": "p_999a", "x": 42.0, "y": 48.0, "label": "饭后温开水冲服1袋", "color": "teal", "scale": 1.05},
+                    {"id": "p_999b", "x": 70.0, "y": 72.0, "label": "含对乙酰氨基酚勿叠加退烧药", "color": "red", "scale": 0.95},
+                ],
+                "batches": [
+                    {"qty": 1.0, "unit": "盒", "expire_offset": 28, "note": "临期旧盒优先冲服"},
+                    {"qty": 2.0, "unit": "盒", "expire_offset": 260, "note": "换季整盒备药"},
+                ],
+            },
+            {
+                "name": "云南白药气雾剂",
+                "barcode": "6901234560196",
+                "approval_number": "国药准字Z53021103",
+                "category": "外伤消毒",
+                "location": "随身急救包",
+                "target_group": "成人通用",
+                "min_stock": 1,
+                "photo_file": "yunnan_baiyao.jpg",
+                "pins": [
+                    {"id": "p_yb1", "x": 45.0, "y": 54.0, "label": "外用禁口服 · 远离明火", "color": "red", "scale": 1.05},
+                ],
+                "batches": [
+                    {"qty": 2.0, "unit": "瓶", "expire_offset": 180, "note": "跌打扭伤常备"},
+                ],
+            },
+            {
+                "name": "阿莫西林胶囊",
+                "barcode": "6905863100949",
+                "approval_number": "国药准字H14021902",
+                "category": "感冒解热",
+                "location": "客厅药箱",
+                "target_group": "成人通用",
+                "min_stock": 1,
+                "photo_file": "amoxicillin.jpg",
+                "pins": [
+                    {"id": "p_am1", "x": 50.0, "y": 40.0, "label": "处方抗生素 · 青霉素过敏禁用", "color": "red", "scale": 1.1},
+                ],
+                "batches": [
+                    {"qty": 1.0, "unit": "盒", "expire_offset": -8, "note": "上季剩余过期消炎药待清理"},
+                    {"qty": 2.0, "unit": "盒", "expire_offset": 210, "note": "医嘱备用"},
+                ],
+            },
+            {
+                "name": "星鲨维生素E软胶囊",
+                "barcode": "6901234560202",
+                "approval_number": "国药准字H35020242",
+                "category": "维生素营养",
+                "location": "餐厅营养角",
+                "target_group": "成人通用",
+                "min_stock": 1,
+                "photo_file": "vit_e.jpg",
+                "pins": [],
+                "batches": [
+                    {"qty": 2.0, "unit": "瓶", "expire_offset": 290, "note": "日常膳食补充"},
+                ],
+            },
+            {
+                "name": "奥美拉唑肠溶胶囊",
+                "barcode": "6901234560219",
+                "approval_number": "国药准字H20033444",
+                "category": "消化肠胃",
+                "location": "床头柜",
+                "target_group": "成人通用",
+                "min_stock": 1,
+                "batches": [
+                    {"qty": 1.0, "unit": "盒", "expire_offset": 19, "note": "早餐前半小时空腹吞服"},
+                    {"qty": 2.0, "unit": "盒", "expire_offset": 310, "note": "胃酸常备整盒"},
+                ],
+            },
+            {
+                "name": "藿香正气口服液",
+                "barcode": "6901234560226",
+                "approval_number": "国药准字Z11020374",
+                "category": "消化肠胃",
+                "location": "客厅药箱",
+                "target_group": "成人通用",
+                "min_stock": 1,
+                "batches": [
+                    {"qty": 1.0, "unit": "盒", "expire_offset": -22, "note": "夏季剩余已过期"},
+                    {"qty": 2.0, "unit": "盒", "expire_offset": 195, "note": "防暑理气备药"},
+                ],
+            },
+            {
+                "name": "健胃消食片",
+                "barcode": "6901234560233",
+                "approval_number": "国药准字Z36021464",
+                "category": "消化肠胃",
+                "location": "餐厅营养角",
+                "target_group": "成人通用",
+                "min_stock": 1,
+                "batches": [
+                    {"qty": 3.0, "unit": "盒", "expire_offset": 165, "note": "餐后积食嚼服"},
+                ],
+            },
+            {
+                "name": "复方甘草片",
+                "barcode": "6901234560240",
+                "approval_number": "国药准字H21022164",
+                "category": "呼吸止咳",
+                "location": "床头柜",
+                "target_group": "成人通用",
+                "min_stock": 1,
+                "batches": [
+                    {"qty": 1.0, "unit": "瓶", "expire_offset": 52, "note": "含服镇咳，余量需补货"},
+                ],
+            },
+            {
+                "name": "盐酸二甲双胍缓释片",
+                "barcode": "6901234560257",
+                "approval_number": "国药准字H20023370",
+                "category": "慢病常备",
+                "location": "老人卧室药盒",
+                "target_group": "老人慢病",
+                "min_stock": 2,
+                "batches": [
+                    {"qty": 1.0, "unit": "盒", "expire_offset": 38, "note": "随晚餐整片吞服，待补货"},
+                    {"qty": 1.0, "unit": "盒", "expire_offset": 240, "note": "老人控糖储备"},
+                ],
+            },
+            {
+                "name": "硝苯地平控释片",
+                "barcode": "6901234560264",
+                "approval_number": "国药准字J20180025",
+                "category": "慢病常备",
+                "location": "老人卧室药盒",
+                "target_group": "老人慢病",
+                "min_stock": 1,
+                "batches": [
+                    {"qty": 2.0, "unit": "盒", "expire_offset": 220, "note": "不可掰开研碎"},
+                ],
+            },
+            {
+                "name": "红霉素眼膏",
+                "barcode": "6901234560271",
+                "approval_number": "国药准字H41020137",
+                "category": "五官眼科",
+                "location": "冰箱冷藏层",
+                "target_group": "成人通用",
+                "min_stock": 1,
+                "batches": [
+                    {
+                        "qty": 1.0,
+                        "unit": "支",
+                        "expire_offset": 260,
+                        "opened_offset": -12,
+                        "open_shelf_days": 30,
+                        "note": "开封后30天内用完",
+                    },
+                ],
+            },
+            {
+                "name": "小儿退热贴",
+                "barcode": "6901234560288",
+                "approval_number": None,
+                "category": "儿童常备",
+                "location": "儿童药箱",
+                "target_group": "儿童专用",
+                "min_stock": 4,
+                "batches": [
+                    {"qty": 4.0, "unit": "贴", "expire_offset": 68, "note": "儿童物理降温常备"},
+                    {"qty": 8.0, "unit": "贴", "expire_offset": 330, "note": "备用整盒"},
                 ],
             },
         ]
@@ -434,8 +694,27 @@ def seed_demo_data(reset: bool = False) -> None:
         }
         low_stock_count = 0
         total_batches = 0
+        photo_count = 0
 
         for idx, spec in enumerate(medicine_specs):
+            photo_url = (
+                _install_demo_photo("medicines", spec["photo_file"])
+                if spec.get("photo_file")
+                else None
+            )
+            if photo_url:
+                photo_count += 1
+            pins_json = (
+                json.dumps(spec["pins"], ensure_ascii=False)
+                if spec.get("pins")
+                else None
+            )
+            leaflet_json = (
+                json.dumps(spec["leaflet"], ensure_ascii=False)
+                if spec.get("leaflet")
+                else None
+            )
+
             med = Medicine(
                 family_id=family.id,
                 name=spec["name"],
@@ -445,6 +724,9 @@ def seed_demo_data(reset: bool = False) -> None:
                 location=spec["location"],
                 target_group=spec["target_group"],
                 min_stock=spec["min_stock"],
+                image_url=photo_url,
+                photo_annotations=pins_json,
+                leaflet_summary=leaflet_json,
             )
             db.add(med)
             db.flush()
@@ -486,6 +768,7 @@ def seed_demo_data(reset: bool = False) -> None:
                     available_qty += b_spec["qty"]
 
                 operator = admin_user if (idx + b_idx) % 2 == 0 else member_user
+                days_ago = max(1, 35 - idx)
                 db.add(
                     UsageLog(
                         family_id=family.id,
@@ -494,7 +777,7 @@ def seed_demo_data(reset: bool = False) -> None:
                         action_type="IN",
                         delta=b_spec["qty"],
                         note=b_spec["note"],
-                        created_at=now - timedelta(days=30 - idx, minutes=b_idx * 10),
+                        created_at=now - timedelta(days=days_ago, minutes=b_idx * 10),
                     )
                 )
 
@@ -516,9 +799,75 @@ def seed_demo_data(reset: bool = False) -> None:
                 low_stock_count += 1
             created_batches_by_med[spec["name"]] = med_batches
 
-        # Add sample OUT_FEFO and DISCARD historical ledger entries so all 4 log types appear.
+        # Seed 3 storage location scene photos
+        location_scene_specs = [
+            (
+                "客厅药箱",
+                "living_cabinet.jpg",
+                "电视柜左侧第二层白色双层药箱，常用感冒止痛药在顶层",
+            ),
+            (
+                "冰箱冷藏层",
+                "fridge_shelf.jpg",
+                "冰箱门上层透明收纳盒，存放滴眼液与活菌益生菌",
+            ),
+            (
+                "儿童药箱",
+                "kids_drawer.jpg",
+                "儿童房书桌旁浅色收纳箱，存放儿童专用退烧液与退热贴",
+            ),
+        ]
+        location_photo_count = 0
+        for loc_name, loc_file, loc_note in location_scene_specs:
+            loc_url = _install_demo_photo("locations", loc_file)
+            if loc_url:
+                location_photo_count += 1
+                db.add(
+                    LocationPhoto(
+                        family_id=family.id,
+                        location_name=loc_name,
+                        image_url=loc_url,
+                        note=loc_note,
+                        updated_at=now - timedelta(days=2),
+                    )
+                )
+
+        # Rich 7-day OUT_FEFO & DISCARD history covering every family member (feeds Logs & Emergency Cards)
         db.add_all(
             [
+                UsageLog(
+                    family_id=family.id,
+                    batch_id=created_batches_by_med["苯磺酸氨氯地平片"][0].id,
+                    user_id=admin_user.id,
+                    patient_profile_id=elder_profile.id,
+                    patient_name=elder_profile.name,
+                    action_type="OUT_FEFO",
+                    delta=-1.0,
+                    note="每日早餐后协助服降压药",
+                    created_at=now - timedelta(days=6, hours=1),
+                ),
+                UsageLog(
+                    family_id=family.id,
+                    batch_id=created_batches_by_med["苯磺酸氨氯地平片"][0].id,
+                    user_id=admin_user.id,
+                    patient_profile_id=elder_profile.id,
+                    patient_name=elder_profile.name,
+                    action_type="OUT_FEFO",
+                    delta=-1.0,
+                    note="晨起监测血压 128/78 规律服药",
+                    created_at=now - timedelta(days=4, hours=2),
+                ),
+                UsageLog(
+                    family_id=family.id,
+                    batch_id=created_batches_by_med["盐酸二甲双胍缓释片"][0].id,
+                    user_id=admin_user.id,
+                    patient_profile_id=elder_profile.id,
+                    patient_name=elder_profile.name,
+                    action_type="OUT_FEFO",
+                    delta=-1.0,
+                    note="晚餐随餐控糖服用",
+                    created_at=now - timedelta(days=2, hours=5),
+                ),
                 UsageLog(
                     family_id=family.id,
                     batch_id=created_batches_by_med["布洛芬缓释胶囊"][1].id,
@@ -529,6 +878,17 @@ def seed_demo_data(reset: bool = False) -> None:
                     delta=-2.0,
                     note="夜间发热应急取用",
                     created_at=now - timedelta(days=3),
+                ),
+                UsageLog(
+                    family_id=family.id,
+                    batch_id=created_batches_by_med["氯雷他定片"][0].id,
+                    user_id=member_user.id,
+                    patient_profile_id=member_profile.id,
+                    patient_name=member_profile.name,
+                    action_type="OUT_FEFO",
+                    delta=-1.0,
+                    note="睡前缓解过敏性鼻炎",
+                    created_at=now - timedelta(days=1, hours=3),
                 ),
                 UsageLog(
                     family_id=family.id,
@@ -543,18 +903,41 @@ def seed_demo_data(reset: bool = False) -> None:
                 ),
                 UsageLog(
                     family_id=family.id,
+                    batch_id=created_batches_by_med["双歧杆菌三联活菌散"][0].id,
+                    user_id=member_user.id,
+                    patient_profile_id=child_profile.id,
+                    patient_name=child_profile.name,
+                    action_type="OUT_FEFO",
+                    delta=-1.0,
+                    note="午饭后温水冲服益生菌",
+                    created_at=now - timedelta(days=1, hours=6),
+                ),
+                UsageLog(
+                    family_id=family.id,
+                    batch_id=created_batches_by_med["999感冒灵颗粒"][0].id,
+                    user_id=admin_user.id,
+                    patient_profile_id=admin_profile.id,
+                    patient_name=admin_profile.name,
+                    action_type="OUT_FEFO",
+                    delta=-1.0,
+                    note="受凉咽痛先用临期袋装冲服",
+                    created_at=now - timedelta(days=1, hours=4),
+                ),
+                UsageLog(
+                    family_id=family.id,
                     batch_id=created_batches_by_med["维生素C泡腾片"][0].id,
                     user_id=member_user.id,
                     action_type="DISCARD",
                     delta=-1.0,
                     note="演示台账：早期受潮报废清理 1 管",
-                    created_at=now - timedelta(days=1),
+                    created_at=now - timedelta(days=5),
                 ),
             ]
         )
 
-        # Seed 2 demo daily medication plans and 1 historical check-in for elder streak.
-        elder_plan = MedicationPlan(
+        # Seed 5 active medication plans (created 10 days ago so 7d analytics charts fill cleanly)
+        plan_created_at = now - timedelta(days=10)
+        elder_bp_plan = MedicationPlan(
             family_id=family.id,
             med_id=created_meds_by_name["苯磺酸氨氯地平片"].id,
             patient_profile_id=elder_profile.id,
@@ -567,6 +950,22 @@ def seed_demo_data(reset: bool = False) -> None:
             note="早餐后温水送服，按医嘱监测血压",
             is_active=True,
             created_by=admin_user.id,
+            created_at=plan_created_at,
+        )
+        elder_sugar_plan = MedicationPlan(
+            family_id=family.id,
+            med_id=created_meds_by_name["盐酸二甲双胍缓释片"].id,
+            patient_profile_id=elder_profile.id,
+            patient_name=elder_profile.name,
+            title="晚间控糖缓释片",
+            dose_amount=1.0,
+            dose_unit="片",
+            time_slot="18:30",
+            frequency="每日一次",
+            note="随晚餐整片吞服",
+            is_active=True,
+            created_by=admin_user.id,
+            created_at=plan_created_at,
         )
         child_plan = MedicationPlan(
             family_id=family.id,
@@ -581,6 +980,7 @@ def seed_demo_data(reset: bool = False) -> None:
             note="温水冲服，避免与热水同服",
             is_active=True,
             created_by=admin_user.id,
+            created_at=plan_created_at,
         )
         member_plan = MedicationPlan(
             family_id=family.id,
@@ -595,27 +995,55 @@ def seed_demo_data(reset: bool = False) -> None:
             note="睡前温水送服",
             is_active=True,
             created_by=member_user.id,
+            created_at=plan_created_at,
         )
-        db.add_all([elder_plan, child_plan, member_plan])
+        admin_vitc_plan = MedicationPlan(
+            family_id=family.id,
+            med_id=created_meds_by_name["维生素C泡腾片"].id,
+            patient_profile_id=admin_profile.id,
+            patient_name=admin_profile.name,
+            title="日常维C泡腾片补充",
+            dose_amount=1.0,
+            dose_unit="片",
+            time_slot="09:30",
+            frequency="每日一次",
+            note="温凉水泡腾溶解后饮用",
+            is_active=True,
+            created_by=admin_user.id,
+            created_at=plan_created_at,
+        )
+        all_plans = [elder_bp_plan, elder_sugar_plan, child_plan, member_plan, admin_vitc_plan]
+        db.add_all(all_plans)
         db.flush()
-        db.add(
-            MedicationCheckin(
-                plan_id=elder_plan.id,
-                family_id=family.id,
-                user_id=admin_user.id,
-                checkin_date=today - timedelta(days=1),
-                deducted_amount=1.0,
-                note="昨日早餐后按时打卡服药",
-                created_at=now - timedelta(days=1),
-            )
-        )
+
+        # Seed realistic 6-day historical check-ins (today left open for live demo!)
+        daily_completed_counts = {6: 4, 5: 5, 4: 3, 3: 5, 2: 4, 1: 5}
+        for days_ago, count in daily_completed_counts.items():
+            chk_date = today - timedelta(days=days_ago)
+            chk_dt = datetime.combine(chk_date, datetime.min.time()) + timedelta(hours=19)
+            for p_idx in range(count):
+                plan = all_plans[p_idx]
+                db.add(
+                    MedicationCheckin(
+                        plan_id=plan.id,
+                        family_id=family.id,
+                        user_id=admin_user.id if p_idx < 3 else member_user.id,
+                        checkin_date=chk_date,
+                        deducted_amount=plan.dose_amount,
+                        note=f"按时打卡：{plan.title}",
+                        created_at=chk_dt,
+                    )
+                )
 
         db.commit()
 
         print("=== 箱守（XiangShou）演示数据初始化完成 ===")
         print(f"家庭名称：{family.name} | 邀请码：{family.invite_code}")
         print("测试账号：admin / 123456（管理员），member / 123456（成员）")
-        print(f"药品总数：{len(medicine_specs)} 种 | 批次数：{total_batches} 个")
+        print(
+            f"药品总数：{len(medicine_specs)} 种 | 批次数：{total_batches} 个 | "
+            f"实物图：{photo_count} 张 | 位置实景：{location_photo_count} 张"
+        )
         print(
             "效期分布："
             f"SAFE={status_counts[STATUS_SAFE]}, "

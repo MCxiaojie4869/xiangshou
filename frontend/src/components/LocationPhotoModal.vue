@@ -20,15 +20,20 @@ const props = withDefaults(
     visible: boolean;
     locations: string[];
     initialLocation?: string;
+    currentMedicineLocation?: string;
+    canSwitchMedicineLocation?: boolean;
   }>(),
   {
     initialLocation: "",
+    currentMedicineLocation: "",
+    canSwitchMedicineLocation: false,
   },
 );
 
 const emit = defineEmits<{
   close: [];
   updated: [];
+  "move-location": [locationName: string];
 }>();
 
 const loading = ref(false);
@@ -270,6 +275,20 @@ function handlePreviewPhoto(): void {
         </button>
       </view>
 
+      <button
+        v-if="
+          canSwitchMedicineLocation &&
+          selectedLocation &&
+          selectedLocation !== currentMedicineLocation
+        "
+        class="btn-outline loc-move-btn xs-pressable"
+        :disabled="saving"
+        data-testid="modal-move-to-location-btn"
+        @click="emit('move-location', selectedLocation)"
+      >
+        将当前药品移至「{{ selectedLocation }}」
+      </button>
+
       <text
         v-if="activePhoto"
         class="loc-del-link"
@@ -486,5 +505,12 @@ function handlePreviewPhoto(): void {
   color: #C62828;
   cursor: pointer;
   padding: 2px 0;
+}
+
+.loc-move-btn {
+  width: 100%;
+  height: 38px;
+  line-height: 36px;
+  font-size: 13px;
 }
 </style>

@@ -11,6 +11,7 @@ import {
 import { resolveMediaUrl } from "@/api/request";
 import type { MedicineDetailOut, PhotoAnnotationItem, TargetGroup } from "@/api/types";
 import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
+import { useMedicineStore } from "@/stores/medicine";
 import { useUserStore } from "@/stores/user";
 import {
   OPEN_SHELF_PRESETS,
@@ -25,6 +26,7 @@ import {
 import { compressImageToBase64 } from "@/utils/image";
 
 const userStore = useUserStore();
+const medicineStore = useMedicineStore();
 
 type FormMode = "create" | "edit" | "batch";
 
@@ -79,6 +81,23 @@ const submitButtonText = computed(() => {
   return includeInitialBatch.value ? "保存档案并入库" : "仅保存药品档案";
 });
 
+const locationChipOptions = computed<string[]>(() => {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const loc of [
+    ...PRESET_LOCATIONS,
+    ...(medicineStore.dashboard?.locations || []),
+    medForm.location,
+  ]) {
+    const clean = (loc || "").trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      ordered.push(clean);
+    }
+  }
+  return ordered;
+});
+
 onLoad((options) => {
   const rawMode = String(options?.mode || "create");
   mode.value =
@@ -97,6 +116,9 @@ onShow(async () => {
   const authed = await userStore.ensureAuth();
   if (!authed) return;
   ready.value = true;
+  if (!medicineStore.dashboard) {
+    medicineStore.fetchDashboard().catch(() => undefined);
+  }
 
   if ((mode.value === "edit" || mode.value === "batch") && medId.value > 0 && !prefilled.value) {
     prefilled.value = true;
@@ -403,7 +425,7 @@ async function handleSubmit(): Promise<void> {
         />
         <view class="chip-grid">
           <text
-            v-for="loc in PRESET_LOCATIONS"
+            v-for="loc in locationChipOptions"
             :key="loc"
             class="select-chip"
             :class="{ 'is-active': medForm.location === loc }"

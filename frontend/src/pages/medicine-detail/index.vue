@@ -8,6 +8,7 @@ import {
   deleteMedicineApi,
   getMedicineDetailApi,
   takeMedicineApi,
+  updateMedicineApi,
   updateMedicinePhotoApi,
 } from "@/api/medicine";
 import { resolveMediaUrl } from "@/api/request";
@@ -24,10 +25,12 @@ import LocationPhotoModal from "@/components/LocationPhotoModal.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
+import { useMedicineStore } from "@/stores/medicine";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import {
   OPEN_SHELF_PRESETS,
+  PRESET_LOCATIONS,
   computePreviewEffectiveDate,
   formatQty,
   getTodayIso,
@@ -36,6 +39,7 @@ import { compressImageToBase64 } from "@/utils/image";
 import { getCategoryIcon } from "@/utils/safetyGuides";
 
 const userStore = useUserStore();
+const medicineStore = useMedicineStore();
 const uiStore = useUiStore();
 
 const medId = ref(0);
@@ -76,9 +80,12 @@ const draftPins = ref<PhotoAnnotationItem[]>([]);
 const savingPhoto = ref(false);
 const showPhotoZoomModal = ref(false);
 
-// Storage location scene photo state
+// Storage location scene photo & quick-move state
 const locationPhotos = ref<LocationPhotoOut[]>([]);
 const showLocationModal = ref(false);
+const showMoveLocationModal = ref(false);
+const moveLocationInput = ref("");
+const movingLocation = ref(false);
 
 const resolvedPhotoUrl = computed(() =>
   resolveMediaUrl(detail.value?.image_url),
@@ -88,6 +95,25 @@ const currentLocationPhoto = computed<LocationPhotoOut | null>(() => {
   const loc = detail.value?.location?.trim();
   if (!loc) return null;
   return locationPhotos.value.find((p) => p.location_name === loc) || null;
+});
+
+const allLocationOptions = computed<string[]>(() => {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  const candidates = [
+    detail.value?.location,
+    ...PRESET_LOCATIONS,
+    ...(medicineStore.dashboard?.locations || []),
+    ...locationPhotos.value.map((p) => p.location_name),
+  ];
+  for (const raw of candidates) {
+    const clean = (raw || "").trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      ordered.push(clean);
+    }
+  }
+  return ordered;
 });
 
 const nextFefoBatchId = computed(() => {
@@ -164,6 +190,48 @@ async function refreshLocationPhotos(): Promise<void> {
     locationPhotos.value = await listLocationPhotosApi();
   } catch {
     // non-blocking
+  }
+}
+
+function openMoveLocationModal(): void {
+  if (!detail.value) return;
+  moveLocationInput.value = detail.value.location || "";
+  if (!medicineStore.dashboard) {
+    medicineStore.fetchDashboard().catch(() => undefined);
+  }
+  showMoveLocationModal.value = true;
+}
+
+function hasPhotoForLocation(loc: string): boolean {
+  return locationPhotos.value.some((p) => p.location_name === loc);
+}
+
+async function submitMoveLocation(targetLoc?: string): Promise<void> {
+  if (!detail.value || movingLocation.value) return;
+  const nextLoc = (typeof targetLoc === "string" ? targetLoc : moveLocationInput.value).trim();
+  if (!nextLoc) {
+    uni.showToast({ title: "请输入或选择存放位置", icon: "none" });
+    return;
+  }
+  if (nextLoc.length > 50) {
+    uni.showToast({ title: "位置名称请控制在 50 字以内", icon: "none" });
+    return;
+  }
+  if (nextLoc === detail.value.location) {
+    showMoveLocationModal.value = false;
+    return;
+  }
+  movingLocation.value = true;
+  try {
+    detail.value = await updateMedicineApi(medId.value, { location: nextLoc });
+    showMoveLocationModal.value = false;
+    showLocationModal.value = false;
+    medicineStore.fetchDashboard().catch(() => undefined);
+    uni.showToast({ title: `已移至「${nextLoc}」`, icon: "success" });
+  } catch {
+    // error toast handled in request wrapper
+  } finally {
+    movingLocation.value = false;
   }
 }
 
@@ -454,6 +522,13 @@ function confirmDeleteMedicine(): void {
             @click="showLocationModal = true"
           >
             📍 {{ detail.location }} · {{ currentLocationPhoto ? "看收纳实景" : "配实景图" }}
+          </text>
+          <text
+            class="meta-tag loc-move-clickable xs-pressable"
+            data-testid="quick-move-location-btn"
+            @click="openMoveLocationModal"
+          >
+            ⇄ 换位置
           </text>
           <text class="meta-tag">{{ detail.target_group }}</text>
           <text v-if="detail.is_low_stock" class="low-stock-tag">
@@ -876,11 +951,74 @@ function confirmDeleteMedicine(): void {
     <LocationPhotoModal
       v-if="detail"
       :visible="showLocationModal"
-      :locations="[detail.location]"
+      :locations="allLocationOptions"
       :initial-location="detail.location"
+      :current-medicine-location="detail.location"
+      :can-switch-medicine-location="true"
       @close="showLocationModal = false"
       @updated="refreshLocationPhotos"
+      @move-location="submitMoveLocation"
     />
+
+    <!-- 快速调整存放位置弹窗 -->
+    <view
+      v-if="showMoveLocationModal && detail"
+      class="modal-mask xs-mask-in"
+      @click="!movingLocation && (showMoveLocationModal = false)"
+    >
+      <view class="modal-card xs-pop-in" @click.stop>
+        <text class="modal-title">调整药品存放位置</text>
+        <text class="modal-desc">
+          当前「{{ detail.name }}」存放在：{{ detail.location }}
+        </text>
+
+        <view class="field-group">
+          <text class="field-label">快捷选择家庭药箱分区</text>
+          <view class="move-chip-wrap">
+            <view
+              v-for="loc in allLocationOptions"
+              :key="loc"
+              class="move-loc-chip xs-pressable"
+              :class="{ 'is-active': moveLocationInput.trim() === loc }"
+              :data-move-loc="loc"
+              @click="moveLocationInput = loc"
+            >
+              <text class="move-loc-text">{{ loc }}</text>
+              <text v-if="hasPhotoForLocation(loc)" class="move-loc-has">图</text>
+            </view>
+          </view>
+        </view>
+
+        <view class="field-group">
+          <text class="field-label">或输入自定义位置</text>
+          <input
+            v-model="moveLocationInput"
+            class="modal-input"
+            type="text"
+            maxlength="50"
+            placeholder="如：玄关右侧抽屉"
+          />
+        </view>
+
+        <view class="modal-footer">
+          <button
+            class="btn-outline modal-btn"
+            :disabled="movingLocation"
+            @click="showMoveLocationModal = false"
+          >
+            取消
+          </button>
+          <button
+            class="btn-primary modal-btn xs-pressable"
+            :disabled="movingLocation"
+            data-testid="confirm-move-location-btn"
+            @click="submitMoveLocation()"
+          >
+            {{ movingLocation ? "保存中..." : "确认移动位置" }}
+          </button>
+        </view>
+      </view>
+    </view>
   </view>
 </template>
 
@@ -1049,6 +1187,59 @@ function confirmDeleteMedicine(): void {
   border: 1px solid #B7DCD4;
   font-weight: 700;
   cursor: pointer;
+}
+
+.loc-move-clickable {
+  background-color: #FFF7ED;
+  color: #B45309;
+  border: 1px solid #FDE68A;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.move-chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.move-loc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background-color: #F4F7F6;
+  border: 1px solid #DDE7E4;
+  cursor: pointer;
+}
+
+.move-loc-chip.is-active {
+  background-color: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.move-loc-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.move-loc-chip.is-active .move-loc-text {
+  color: #FFFFFF;
+}
+
+.move-loc-has {
+  font-size: 10px;
+  font-weight: 800;
+  color: #FFFFFF;
+  background-color: #0D7A6F;
+  padding: 1px 5px;
+  border-radius: 999px;
+}
+
+.move-loc-chip.is-active .move-loc-has {
+  background-color: rgba(255, 255, 255, 0.28);
 }
 
 .action-sep {

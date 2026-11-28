@@ -466,8 +466,8 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
           @click="goAiAssistant('chat')"
         >
           <image src="/static/icons/act-guide.png" class="care-big-icon" mode="aspectFit" />
-          <text class="care-big-title">AI 问怎么用药</text>
-          <text class="care-big-sub">查家里有什么药</text>
+          <text class="care-big-title">AI 药箱管家</text>
+          <text class="care-big-sub">说话就能查药录药</text>
         </view>
 
         <view
@@ -806,28 +806,29 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
         </view>
       </view>
 
-      <!-- Tier 4A-2: AI 家庭药箱助手入口卡 -->
+      <!-- Tier 4A-2: AI 家庭药箱管家入口卡 -->
       <view
         class="ai-entry-card xs-fade-up xs-pressable"
         style="animation-delay: 115ms"
+        data-testid="home-ai-agent-entry"
         @click="goAiAssistant('chat')"
       >
         <view class="ai-entry-head">
           <view class="ai-entry-title-row">
-            <text class="ai-badge-chip">AI</text>
-            <text class="ai-entry-title">AI 家庭药箱助手</text>
+            <text class="ai-badge-chip">Agent</text>
+            <text class="ai-entry-title">箱守 AI 药箱管家</text>
           </view>
-          <text class="ai-entry-arrow">进入助手 ›</text>
+          <text class="ai-entry-arrow">对话办事 ›</text>
         </view>
         <text class="ai-entry-desc">
-          仅基于本药箱在库药品与家人健康档案解答 · 仅供参考
+          一句话查药、录药、记取用、换位置，支持发药盒图自动建档
         </text>
         <view class="ai-pill-row">
           <view
             class="ai-pill ai-pill-primary xs-pressable"
             @click.stop="goAiAssistant('chat')"
           >
-            <text class="ai-pill-text-primary">智能问药</text>
+            <text class="ai-pill-text-primary">💬 AI 管家</text>
           </view>
           <view class="ai-pill xs-pressable" @click.stop="goAiAssistant('safety')">
             <text class="ai-pill-text">联用安全查</text>

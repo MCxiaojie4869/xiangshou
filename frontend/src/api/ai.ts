@@ -1,5 +1,9 @@
 import { request } from "@/api/request";
 import type {
+  AiAgentExecuteRequest,
+  AiAgentExecuteResponse,
+  AiAgentTurnRequest,
+  AiAgentTurnResponse,
   AiCabinetReportResponse,
   AiChatRequest,
   AiChatResponse,
@@ -42,5 +46,27 @@ export function aiCabinetReportApi(): Promise<AiCabinetReportResponse> {
     url: "/api/ai/cabinet-report",
     method: "POST",
     data: {},
+  });
+}
+
+export function aiAgentTurnApi(
+  payload: AiAgentTurnRequest,
+): Promise<AiAgentTurnResponse> {
+  return request<AiAgentTurnResponse>({
+    url: "/api/ai/agent/turn",
+    method: "POST",
+    data: payload,
+    timeout: 90000,
+    silentError: true,
+  });
+}
+
+export function aiAgentExecuteApi(
+  payload: AiAgentExecuteRequest,
+): Promise<AiAgentExecuteResponse> {
+  return request<AiAgentExecuteResponse>({
+    url: "/api/ai/agent/execute",
+    method: "POST",
+    data: payload,
   });
 }

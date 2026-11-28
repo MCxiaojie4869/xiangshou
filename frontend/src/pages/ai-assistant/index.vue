@@ -2,28 +2,36 @@
 import { computed, ref } from "vue";
 import { onLoad, onShow } from "@dcloudio/uni-app";
 import {
+  aiAgentTurnApi,
   aiCabinetReportApi,
-  aiChatApi,
   aiReadLeafletApi,
   aiSafetyCheckApi,
 } from "@/api/ai";
+import { listLocationPhotosApi } from "@/api/family";
 import { listHealthProfilesApi } from "@/api/healthProfile";
 import { listMedicinesApi } from "@/api/medicine";
 import { getTodayPlansApi } from "@/api/plans";
 import type {
+  AiAgentExecuteResponse,
+  AiAgentNavLink,
+  AiAgentPendingAction,
+  AiAgentToolTrace,
+  AiAgentTurnResponse,
   AiCabinetReportResponse,
-  AiChatResponse,
   AiReadLeafletResponse,
   AiReferencedMedicine,
   AiSafetyCheckResponse,
   HealthProfileOut,
+  LocationPhotoOut,
   MedicationPlanOut,
   MedicineListItem,
 } from "@/api/types";
+import AgentActionCard from "@/components/AgentActionCard.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import MedicineAvatar from "@/components/MedicineAvatar.vue";
 import MedicinePickerModal from "@/components/MedicinePickerModal.vue";
 import PatientPickerModal from "@/components/PatientPickerModal.vue";
+import { useMedicineStore } from "@/stores/medicine";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import { formatQty } from "@/utils/format";
@@ -31,6 +39,7 @@ import { compressImageToBase64 } from "@/utils/image";
 import { goHomeFallback, shouldShowHomeFallback } from "@/utils/nav";
 
 const userStore = useUserStore();
+const medicineStore = useMedicineStore();
 const uiStore = useUiStore();
 
 type AiTab = "chat" | "safety" | "leaflet";
@@ -39,17 +48,21 @@ interface ChatBubble {
   id: number;
   role: "user" | "assistant";
   content: string;
+  imageBase64?: string | null;
+  toolTraces?: AiAgentToolTrace[];
   referencedMedicines?: AiReferencedMedicine[];
+  pendingActions?: AiAgentPendingAction[];
+  navLinks?: AiAgentNavLink[];
   safetyAlerts?: string[];
   needDoctor?: boolean;
   mode?: string;
 }
 
 const STARTER_QUESTIONS = [
-  "小孩发烧家里有哪些可用药？",
-  "成人感冒头痛吃哪个好？",
-  "拉肚子药箱里哪个先吃？",
-  "本周有哪些过期或临期药要处理？",
+  "家里有哪些退烧或感冒可用药？",
+  "刚买了 1 盒连花清瘟，2027-10-01 到期，放客厅药箱",
+  "最近有哪些快过期或该补货的药？",
+  "刚刚给乐乐喝了 1 次美林",
 ];
 
 const MOCK_LEAFLET_PRESETS = [
@@ -63,22 +76,41 @@ const showHomeFallback = ref(false);
 const activeTab = ref<AiTab>("chat");
 const profiles = ref<HealthProfileOut[]>([]);
 const medicines = ref<MedicineListItem[]>([]);
+const locationPhotos = ref<LocationPhotoOut[]>([]);
 const todayPlans = ref<MedicationPlanOut[]>([]);
 const selectedPatientId = ref<number | null>(null);
 const showPatientPicker = ref(false);
 
-// Tab 1: Chat RAG + Briefing Report
+// Tab 1: AI Agent Hub + Briefing Report
 const chatInput = ref("");
+const pendingImageBase64 = ref<string | null>(null);
+const expandedTraceIds = ref<Record<number, boolean>>({});
 const asking = ref(false);
 const chatList = ref<ChatBubble[]>([
   {
     id: 1,
     role: "assistant",
     content:
-      "您好！我是箱守 AI 药箱助手。我会严格结合您家庭药箱当前「未过期在库库存」和「成员健康档案」回答问题，避免推荐家里没有或已过期的药。",
+      "您好！我是箱守 AI 药箱管家。我不仅能查库存、答用药问题，还能直接帮您起草「录药/补批次」「用药登记」「调整存放位置」和「标记开封」确认卡，也可以在左下角直接拍药盒图让我建档~",
   },
 ]);
 let nextBubbleId = 2;
+
+const familyLocations = computed<string[]>(() => {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const loc of [
+    ...medicines.value.map((m) => m.location),
+    ...locationPhotos.value.map((p) => p.location_name),
+  ]) {
+    const clean = (loc || "").trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      ordered.push(clean);
+    }
+  }
+  return ordered;
+});
 
 const loadingReport = ref(false);
 const reportModalOpen = ref(false);
@@ -175,13 +207,15 @@ onShow(async () => {
   showHomeFallback.value = shouldShowHomeFallback();
   ready.value = true;
   try {
-    const [hpList, medList, plansRes] = await Promise.all([
+    const [hpList, medList, locPhotoList, plansRes] = await Promise.all([
       listHealthProfilesApi().catch(() => [] as HealthProfileOut[]),
       listMedicinesApi({}).catch(() => [] as MedicineListItem[]),
+      listLocationPhotosApi().catch(() => [] as LocationPhotoOut[]),
       getTodayPlansApi().catch(() => null),
     ]);
     profiles.value = hpList;
     medicines.value = medList;
+    locationPhotos.value = locPhotoList;
     todayPlans.value = plansRes?.plans || [];
   } catch {
     // handled cleanly
@@ -204,30 +238,83 @@ function markLeafletSavedInList(medId: number | null): void {
   }
 }
 
+function chooseAgentPhoto(): void {
+  if (asking.value) return;
+  uni.chooseImage({
+    count: 1,
+    sizeType: ["compressed", "original"],
+    sourceType: ["album", "camera"],
+    success: async (res) => {
+      const rawPaths = res.tempFilePaths;
+      const path = Array.isArray(rawPaths) ? rawPaths[0] : rawPaths;
+      if (!path) return;
+      try {
+        pendingImageBase64.value = await compressImageToBase64(path, 1280, 0.8);
+      } catch (err) {
+        uni.showToast({
+          title: err instanceof Error ? err.message : "图片压缩失败",
+          icon: "none",
+        });
+      }
+    },
+  });
+}
+
+function toggleTrace(bubbleId: number): void {
+  expandedTraceIds.value[bubbleId] = !expandedTraceIds.value[bubbleId];
+}
+
+function openNavLink(link: AiAgentNavLink): void {
+  if (link.nav_type === "reLaunch") {
+    uni.reLaunch({ url: link.url });
+  } else {
+    uni.navigateTo({ url: link.url });
+  }
+}
+
+async function handleActionExecuted(_res: AiAgentExecuteResponse): Promise<void> {
+  try {
+    const [medList, locPhotoList] = await Promise.all([
+      listMedicinesApi({}).catch(() => medicines.value),
+      listLocationPhotosApi().catch(() => locationPhotos.value),
+    ]);
+    medicines.value = medList;
+    locationPhotos.value = locPhotoList;
+    medicineStore.fetchDashboard().catch(() => undefined);
+    medicineStore.fetchMedicines().catch(() => undefined);
+  } catch {
+    // non-blocking
+  }
+}
+
 async function sendQuestion(presetText?: string): Promise<void> {
   const q = (presetText ?? chatInput.value).trim();
-  if (!q) {
-    uni.showToast({ title: "请输入您的用药或药箱问题", icon: "none" });
+  const img = presetText ? null : pendingImageBase64.value;
+  if (!q && !img) {
+    uni.showToast({ title: "请输入指令或上传药盒照片", icon: "none" });
     return;
   }
   if (!presetText) {
     chatInput.value = "";
+    pendingImageBase64.value = null;
   }
 
   chatList.value.push({
     id: nextBubbleId++,
     role: "user",
-    content: q,
+    content: q || "请识别这张药盒照片并准备入库确认卡",
+    imageBase64: img,
   });
 
   const history = chatList.value
-    .slice(-5, -1)
+    .slice(-7, -1)
     .map((m) => ({ role: m.role, content: m.content }));
 
   asking.value = true;
   try {
-    const res: AiChatResponse = await aiChatApi({
-      question: q,
+    const res: AiAgentTurnResponse = await aiAgentTurnApi({
+      message: q,
+      image_base64: img,
       patient_profile_id: selectedPatientId.value,
       history,
     });
@@ -235,16 +322,24 @@ async function sendQuestion(presetText?: string): Promise<void> {
       id: nextBubbleId++,
       role: "assistant",
       content: res.answer,
+      imageBase64: img,
+      toolTraces: res.tool_traces,
       referencedMedicines: res.referenced_medicines,
+      pendingActions: res.pending_actions,
+      navLinks: res.nav_links,
       safetyAlerts: res.safety_alerts,
       needDoctor: res.need_doctor,
       mode: res.mode,
     });
-  } catch {
+  } catch (err) {
+    const detail =
+      err instanceof Error && err.message
+        ? err.message
+        : "暂时未能连接到 AI 管家大模型，请检查网络或密钥配置后重试。";
     chatList.value.push({
       id: nextBubbleId++,
       role: "assistant",
-      content: "暂时未能连接到 AI 服务，请稍后重试或直接查看药箱列表。",
+      content: detail,
     });
   } finally {
     asking.value = false;
@@ -437,7 +532,7 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
         :class="{ 'is-active': activeTab === 'chat' }"
         @click="switchTab('chat')"
       >
-        <text>智能问药</text>
+        <text>AI 管家</text>
       </view>
       <view
         class="ai-tab"
@@ -527,11 +622,37 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
         >
           <view class="bubble-head">
             <text class="bubble-role">
-              {{ msg.role === "user" ? "我" : "箱守 AI 药箱助手" }}
+              {{ msg.role === "user" ? "我" : "箱守 AI 药箱管家" }}
             </text>
             <text v-if="msg.mode" class="mode-badge">
-              {{ msg.mode === "deepseek" ? "DeepSeek 在线" : "本地规则演示" }}
+              {{ msg.mode.includes("deepseek") ? "DeepSeek Tool-Calling" : msg.mode }}
             </text>
+          </view>
+
+          <!-- 可折叠 Agent 工具执行轨迹条 -->
+          <view
+            v-if="msg.toolTraces && msg.toolTraces.length > 0"
+            class="trace-bar"
+            data-testid="agent-tool-trace"
+            @click="toggleTrace(msg.id)"
+          >
+            <view class="trace-head">
+              <text class="trace-head-text">
+                🔧 已调用 {{ msg.toolTraces.length }} 个药箱工具（{{ msg.toolTraces.map((t) => t.label).join(" → ") }}）
+              </text>
+              <text class="trace-toggle">
+                {{ expandedTraceIds[msg.id] ? "收起 ▴" : "详情 ▾" }}
+              </text>
+            </view>
+            <view v-if="expandedTraceIds[msg.id]" class="trace-detail-list">
+              <text
+                v-for="(t, idx) in msg.toolTraces"
+                :key="idx"
+                class="trace-detail-line"
+              >
+                • [{{ t.label }}] {{ t.summary }}
+              </text>
+            </view>
           </view>
 
           <view v-if="msg.needDoctor" class="doctor-alert">
@@ -553,7 +674,50 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
             </text>
           </view>
 
+          <image
+            v-if="msg.role === 'user' && msg.imageBase64"
+            :src="msg.imageBase64"
+            mode="aspectFill"
+            class="user-msg-photo"
+          />
+
           <text class="bubble-text">{{ msg.content }}</text>
+
+          <!-- 交互式待确认操作卡片 -->
+          <view
+            v-if="msg.pendingActions && msg.pendingActions.length > 0"
+            class="action-cards-stack"
+          >
+            <AgentActionCard
+              v-for="act in msg.pendingActions"
+              :key="act.action_id"
+              :action="act"
+              :family-locations="familyLocations"
+              :location-photos="locationPhotos"
+              :health-profiles="profiles"
+              :attached-photo-base64="msg.imageBase64"
+              @executed="handleActionExecuted"
+            />
+          </view>
+
+          <!-- 功能直达导航卡片 -->
+          <view
+            v-if="msg.navLinks && msg.navLinks.length > 0"
+            class="nav-links-stack"
+          >
+            <view
+              v-for="nav in msg.navLinks"
+              :key="nav.url + nav.title"
+              class="nav-shortcut-card xs-pressable"
+              @click="openNavLink(nav)"
+            >
+              <view class="nav-shortcut-left">
+                <text class="nav-shortcut-title">{{ nav.title }}</text>
+                <text class="nav-shortcut-sub">{{ nav.subtitle }}</text>
+              </view>
+              <text class="nav-shortcut-go">直达 ›</text>
+            </view>
+          </view>
 
           <view
             v-if="msg.referencedMedicines && msg.referencedMedicines.length > 0"
@@ -589,21 +753,40 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
         </view>
       </view>
 
-      <!-- 提问输入框 -->
+      <!-- 待发送药盒实拍预览条 -->
+      <view v-if="pendingImageBase64" class="card pending-photo-bar">
+        <image :src="pendingImageBase64" mode="aspectFill" class="pending-photo-thumb" />
+        <view class="pending-photo-info">
+          <text class="pending-photo-title">已选药盒实拍图</text>
+          <text class="pending-photo-sub">可附上一句话说明数量和存放位置后发送</text>
+        </view>
+        <text class="pending-photo-remove" @click="pendingImageBase64 = null">移除</text>
+      </view>
+
+      <!-- 提问 / Agent 指令输入框 -->
       <view class="card ask-box">
+        <view
+          class="ask-photo-btn xs-pressable"
+          data-testid="agent-photo-btn"
+          @click="chooseAgentPhoto"
+        >
+          <text class="ask-photo-icon">📷</text>
+        </view>
         <input
           v-model="chatInput"
           class="ask-input"
           type="text"
-          placeholder="输入症状或想查的药，如：大人拉肚子药箱有啥药"
+          data-testid="agent-chat-input"
+          placeholder="问药或下指令：如“新买1盒连花清瘟放客厅药箱”"
           @confirm="sendQuestion()"
         />
         <button
           class="btn-primary ask-btn xs-pressable"
           :disabled="asking"
+          data-testid="agent-send-btn"
           @click="sendQuestion()"
         >
-          {{ asking ? "思考中" : "提问" }}
+          {{ asking ? "执行中" : "发送" }}
         </button>
       </view>
     </view>
@@ -1339,6 +1522,164 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
+}
+
+.ask-photo-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  background-color: #EDF8F5;
+  border: 1px solid #C2DFD7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.ask-photo-icon {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.pending-photo-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  background-color: #F4FAF8;
+  border: 1px solid #B7DDD3;
+}
+
+.pending-photo-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.pending-photo-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.pending-photo-title {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.pending-photo-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.pending-photo-remove {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-urgent);
+  padding: 4px 6px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.trace-bar {
+  background-color: #F2F7F5;
+  border: 1px solid #DCE9E4;
+  border-radius: 8px;
+  padding: 6px 9px;
+  cursor: pointer;
+}
+
+.trace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trace-head-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-primary-dark);
+  flex: 1;
+  min-width: 0;
+}
+
+.trace-toggle {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.trace-detail-list {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed #CEE0DA;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.trace-detail-line {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.user-msg-photo {
+  width: 140px;
+  height: 105px;
+  border-radius: 8px;
+  border: 1px solid #B7D8D0;
+}
+
+.action-cards-stack,
+.nav-links-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nav-shortcut-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background-color: #EEF6FB;
+  border: 1px solid #C5DFEF;
+  cursor: pointer;
+}
+
+.nav-shortcut-left {
+  flex: 1;
+  min-width: 0;
+}
+
+.nav-shortcut-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: #164E63;
+}
+
+.nav-shortcut-sub {
+  display: block;
+  font-size: 11px;
+  color: #3E6C7F;
+}
+
+.nav-shortcut-go {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0E7490;
+  flex-shrink: 0;
 }
 
 .ask-input {

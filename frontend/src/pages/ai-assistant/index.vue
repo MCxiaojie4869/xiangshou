@@ -9,6 +9,7 @@ import {
 } from "@/api/ai";
 import { listHealthProfilesApi } from "@/api/healthProfile";
 import { listMedicinesApi } from "@/api/medicine";
+import { getTodayPlansApi } from "@/api/plans";
 import type {
   AiCabinetReportResponse,
   AiChatResponse,
@@ -16,9 +17,13 @@ import type {
   AiReferencedMedicine,
   AiSafetyCheckResponse,
   HealthProfileOut,
+  MedicationPlanOut,
   MedicineListItem,
 } from "@/api/types";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
+import MedicineAvatar from "@/components/MedicineAvatar.vue";
+import MedicinePickerModal from "@/components/MedicinePickerModal.vue";
+import PatientPickerModal from "@/components/PatientPickerModal.vue";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import { formatQty } from "@/utils/format";
@@ -56,7 +61,9 @@ const ready = ref(false);
 const activeTab = ref<AiTab>("chat");
 const profiles = ref<HealthProfileOut[]>([]);
 const medicines = ref<MedicineListItem[]>([]);
+const todayPlans = ref<MedicationPlanOut[]>([]);
 const selectedPatientId = ref<number | null>(null);
+const showPatientPicker = ref(false);
 
 // Tab 1: Chat RAG + Briefing Report
 const chatInput = ref("");
@@ -77,11 +84,13 @@ const cabinetReport = ref<AiCabinetReportResponse | null>(null);
 
 // Tab 2: Safety Check
 const selectedMedIds = ref<number[]>([]);
+const showSafetyMedPicker = ref(false);
 const checkingSafety = ref(false);
 const safetyResult = ref<AiSafetyCheckResponse | null>(null);
 
 // Tab 3: Leaflet Reader
 const targetLeafletMedId = ref<number | null>(null);
+const showLeafletMedPicker = ref(false);
 const saveLeafletToMed = ref(true);
 const readingLeaflet = ref(false);
 const leafletResult = ref<AiReadLeafletResponse | null>(null);
@@ -90,6 +99,60 @@ const customLeafletMedName = ref("");
 const usableMedicines = computed(() =>
   medicines.value.filter((m) => m.available_qty > 0),
 );
+
+const medicineById = computed(() => {
+  const map = new Map<number, MedicineListItem>();
+  for (const med of medicines.value) {
+    map.set(med.id, med);
+  }
+  return map;
+});
+
+const selectedPatient = computed<HealthProfileOut | null>(() => {
+  if (selectedPatientId.value === null) return null;
+  return (
+    profiles.value.find((hp) => hp.id === selectedPatientId.value) || null
+  );
+});
+
+const selectedMedicines = computed<MedicineListItem[]>(() =>
+  selectedMedIds.value
+    .map((id) => medicineById.value.get(id))
+    .filter((m): m is MedicineListItem => Boolean(m)),
+);
+
+const targetLeafletMed = computed<MedicineListItem | null>(() => {
+  if (targetLeafletMedId.value === null) return null;
+  return medicineById.value.get(targetLeafletMedId.value) || null;
+});
+
+const quickPlanImportInfo = computed(() => {
+  const usableIds = new Set(usableMedicines.value.map((m) => m.id));
+  const activePlans = todayPlans.value.filter(
+    (p) => p.is_active && usableIds.has(p.med_id),
+  );
+  const patientPlans =
+    selectedPatientId.value !== null
+      ? activePlans.filter(
+          (p) => p.patient_profile_id === selectedPatientId.value,
+        )
+      : [];
+  const sourcePlans = patientPlans.length > 0 ? patientPlans : activePlans;
+  const seen = new Set<number>();
+  const ids: number[] = [];
+  for (const p of sourcePlans) {
+    if (!seen.has(p.med_id)) {
+      seen.add(p.med_id);
+      ids.push(p.med_id);
+      if (ids.length >= 6) break;
+    }
+  }
+  const label =
+    patientPlans.length > 0 && selectedPatient.value
+      ? `带入${selectedPatient.value.name}今日在服`
+      : "一键带入今日在服药品";
+  return { ids, label };
+});
 
 onLoad((options) => {
   const tab = options?.tab;
@@ -109,12 +172,14 @@ onShow(async () => {
   uiStore.hydrate();
   ready.value = true;
   try {
-    const [hpList, medList] = await Promise.all([
+    const [hpList, medList, plansRes] = await Promise.all([
       listHealthProfilesApi().catch(() => [] as HealthProfileOut[]),
       listMedicinesApi({}).catch(() => [] as MedicineListItem[]),
+      getTodayPlansApi().catch(() => null),
     ]);
     profiles.value = hpList;
     medicines.value = medList;
+    todayPlans.value = plansRes?.plans || [];
   } catch {
     // handled cleanly
   }
@@ -134,6 +199,14 @@ function goBack(): void {
       uni.reLaunch({ url: "/pages/home/index" });
     },
   });
+}
+
+function markLeafletSavedInList(medId: number | null): void {
+  if (!medId) return;
+  const target = medicines.value.find((m) => m.id === medId);
+  if (target) {
+    target.has_leaflet_summary = true;
+  }
 }
 
 async function sendQuestion(presetText?: string): Promise<void> {
@@ -195,17 +268,33 @@ async function openCabinetReport(): Promise<void> {
   }
 }
 
-function toggleMedSelection(medId: number): void {
-  const idx = selectedMedIds.value.indexOf(medId);
-  if (idx >= 0) {
-    selectedMedIds.value.splice(idx, 1);
-  } else {
-    if (selectedMedIds.value.length >= 6) {
-      uni.showToast({ title: "单次最多同时核查 6 种药品", icon: "none" });
-      return;
-    }
-    selectedMedIds.value.push(medId);
+function onSafetyMedsConfirmed(ids: number[]): void {
+  selectedMedIds.value = ids;
+}
+
+function removeSelectedMed(medId: number): void {
+  selectedMedIds.value = selectedMedIds.value.filter((id) => id !== medId);
+}
+
+function clearSelectedMeds(): void {
+  selectedMedIds.value = [];
+}
+
+function importTodayPlans(): void {
+  const { ids } = quickPlanImportInfo.value;
+  if (ids.length === 0) {
+    uni.showToast({ title: "当前暂无可带入的在库计划药品", icon: "none" });
+    return;
   }
+  selectedMedIds.value = [...ids];
+  uni.showToast({
+    title: `已带入 ${ids.length} 种今日在服药品`,
+    icon: "none",
+  });
+}
+
+function onLeafletMedConfirmed(medId: number | null): void {
+  targetLeafletMedId.value = medId;
 }
 
 async function runSafetyCheck(): Promise<void> {
@@ -247,6 +336,7 @@ function chooseLeafletPhoto(): void {
           ),
         });
         if (leafletResult.value.saved_to_medicine) {
+          markLeafletSavedInList(targetLeafletMedId.value);
           uni.showToast({ title: "已提取并保存到药品档案", icon: "success" });
         }
       } catch (err) {
@@ -264,7 +354,7 @@ function chooseLeafletPhoto(): void {
 async function runLeafletPresetOrName(mockKey?: string): Promise<void> {
   const medName =
     customLeafletMedName.value.trim() ||
-    medicines.value.find((m) => m.id === targetLeafletMedId.value)?.name ||
+    targetLeafletMed.value?.name ||
     null;
 
   if (!mockKey && !medName) {
@@ -283,6 +373,7 @@ async function runLeafletPresetOrName(mockKey?: string): Promise<void> {
       ),
     });
     if (leafletResult.value.saved_to_medicine) {
+      markLeafletSavedInList(targetLeafletMedId.value);
       uni.showToast({ title: "已提炼并保存到药品详情页", icon: "success" });
     }
   } catch {
@@ -299,7 +390,7 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   }
   const medName =
     leafletResult.value?.medicine_name ||
-    medicines.value.find((m) => m.id === targetLeafletMedId.value)?.name ||
+    targetLeafletMed.value?.name ||
     null;
   readingLeaflet.value = true;
   try {
@@ -309,6 +400,9 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
       save_to_medicine: true,
       mock_sample: medName,
     });
+    if (leafletResult.value.saved_to_medicine) {
+      markLeafletSavedInList(targetLeafletMedId.value);
+    }
     uni.showToast({ title: "已保存到该药品档案", icon: "success" });
   } catch {
     // handled
@@ -329,9 +423,9 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
       <text class="top-tag">千问视觉 + DeepSeek 协同</text>
     </view>
 
-    <!-- 医疗免责声明卡片 -->
+    <!-- 顶部精简可展开医疗免责声明横条 -->
     <view style="margin-bottom: 10px">
-      <MedicalDisclaimer variant="card" />
+      <MedicalDisclaimer variant="banner" />
     </view>
 
     <!-- 三合一功能标签页 -->
@@ -359,32 +453,42 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
       </view>
     </view>
 
-    <!-- 用药人健康档案绑定（智能问药 & 安全查共用） -->
+    <!-- 紧凑当前关注用药人选择条（智能问药 & 安全查共用） -->
     <view
       v-if="activeTab !== 'leaflet' && profiles.length > 0"
-      class="card patient-card xs-fade-up"
+      class="card patient-bar xs-fade-up xs-pressable"
+      data-testid="patient-picker-trigger"
+      @click="showPatientPicker = true"
     >
-      <text class="sub-label">当前关注用药人（自动联动过敏史与人群禁忌）</text>
-      <scroll-view class="chip-scroll" scroll-x :show-scrollbar="false">
-        <view class="chip-row">
-          <text
-            class="select-chip"
-            :class="{ 'is-active': selectedPatientId === null }"
-            @click="selectedPatientId = null"
-          >
-            全家通用
-          </text>
-          <text
-            v-for="hp in profiles"
-            :key="hp.id"
-            class="select-chip"
-            :class="{ 'is-active': selectedPatientId === hp.id }"
-            @click="selectedPatientId = hp.id"
-          >
-            {{ hp.name }}{{ hp.allergies.length > 0 ? " (含过敏史)" : "" }}
+      <view class="patient-bar-left">
+        <view class="patient-bar-head">
+          <text class="patient-bar-label">当前关注用药人</text>
+          <text class="patient-bar-age">
+            {{ selectedPatient ? selectedPatient.age_group : "不限定个人" }}
           </text>
         </view>
-      </scroll-view>
+        <view class="patient-bar-main">
+          <text class="patient-bar-name">
+            {{ selectedPatient ? selectedPatient.name : "全家通用" }}
+          </text>
+          <text
+            v-if="selectedPatient && selectedPatient.allergies.length > 0"
+            class="patient-bar-allergy"
+          >
+            ⚠ 过敏：{{ selectedPatient.allergies.join("、") }}
+          </text>
+          <text
+            v-else-if="selectedPatient && selectedPatient.chronic_conditions.length > 0"
+            class="patient-bar-chronic"
+          >
+            慢病：{{ selectedPatient.chronic_conditions.join("、") }}
+          </text>
+          <text v-else class="patient-bar-hint">
+            自动联动过敏史与人群禁忌
+          </text>
+        </view>
+      </view>
+      <text class="patient-switch-btn">切换 ›</text>
     </view>
 
     <!-- ==================== Tab 1: 智能问药 ==================== -->
@@ -461,12 +565,20 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
                 class="ref-item xs-pressable"
                 @click="goDetail(refMed.id)"
               >
-                <view>
-                  <text class="ref-name">{{ refMed.name }}</text>
-                  <text class="ref-sub">
-                    {{ refMed.location }} · 余 {{ formatQty(refMed.available_qty) }}
-                    {{ refMed.unit || "" }}
-                  </text>
+                <view class="ref-left">
+                  <MedicineAvatar
+                    :image-url="medicineById.get(refMed.id)?.image_url"
+                    :category="medicineById.get(refMed.id)?.category"
+                    :pin-count="medicineById.get(refMed.id)?.photo_annotations?.length || 0"
+                    size="xs"
+                  />
+                  <view class="ref-info">
+                    <text class="ref-name">{{ refMed.name }}</text>
+                    <text class="ref-sub">
+                      {{ refMed.location }} · 余 {{ formatQty(refMed.available_qty) }}
+                      {{ refMed.unit || "" }}
+                    </text>
+                  </view>
                 </view>
                 <text class="ref-go">详情 ›</text>
               </view>
@@ -502,15 +614,78 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
           系统将结合成分规则、过敏史与儿童/慢病档案自动核查重复成分与禁忌风险
         </text>
 
-        <view class="med-chip-grid">
-          <text
-            v-for="med in usableMedicines"
-            :key="med.id"
-            class="med-pick-chip xs-pressable"
-            :class="{ 'is-picked': selectedMedIds.includes(med.id) }"
-            @click="toggleMedSelection(med.id)"
-          >
-            {{ med.name }}
+        <!-- 弹出多选复选框选择器入口 -->
+        <view
+          class="picker-trigger-box xs-pressable"
+          data-testid="open-safety-med-picker"
+          @click="showSafetyMedPicker = true"
+        >
+          <view>
+            <text class="picker-trigger-title">
+              {{
+                selectedMedIds.length > 0
+                  ? `已选 ${selectedMedIds.length}/6 种联用药品`
+                  : "从药箱勾选联用药品（多选复选框）"
+              }}
+            </text>
+            <text class="picker-trigger-sub">
+              支持按药名搜索、分类筛选与实物图核对
+            </text>
+          </view>
+          <text class="picker-trigger-action">
+            {{ selectedMedIds.length > 0 ? "调整勾选 ›" : "去勾选 ›" }}
+          </text>
+        </view>
+
+        <!-- 一键带入今日计划在服药品 -->
+        <view
+          v-if="quickPlanImportInfo.ids.length > 0"
+          class="quick-import-bar xs-pressable"
+          data-testid="import-today-plans-btn"
+          @click="importTodayPlans"
+        >
+          <text class="quick-import-text">
+            📋 {{ quickPlanImportInfo.label }}（{{ quickPlanImportInfo.ids.length }} 种）
+          </text>
+          <text class="quick-import-action">一键带入 ›</text>
+        </view>
+
+        <!-- 已选联用药品卡片区 -->
+        <view v-if="selectedMedicines.length > 0" class="selected-tray">
+          <view class="tray-head">
+            <text class="tray-title">待核查联用清单</text>
+            <text class="tray-clear" @click="clearSelectedMeds">全部清空</text>
+          </view>
+          <view class="tray-list">
+            <view
+              v-for="med in selectedMedicines"
+              :key="med.id"
+              class="tray-item"
+            >
+              <MedicineAvatar
+                :image-url="med.image_url"
+                :category="med.category"
+                :pin-count="med.photo_annotations?.length || 0"
+                size="xs"
+              />
+              <view class="tray-info">
+                <text class="tray-name">{{ med.name }}</text>
+                <text class="tray-meta">
+                  📍 {{ med.location }} · {{ med.target_group }}
+                </text>
+              </view>
+              <text
+                class="tray-remove"
+                @click="removeSelectedMed(med.id)"
+              >
+                ×
+              </text>
+            </view>
+          </view>
+        </view>
+        <view v-else class="tray-empty">
+          <text class="tray-empty-text">
+            尚未勾选药品，点击上方「去勾选」或一键带入今日在服药品
           </text>
         </view>
 
@@ -519,7 +694,11 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
           :disabled="checkingSafety || selectedMedIds.length === 0"
           @click="runSafetyCheck"
         >
-          {{ checkingSafety ? "正在核查冲突..." : `一键安全核查（已选 ${selectedMedIds.length} 种）` }}
+          {{
+            checkingSafety
+              ? "正在核查冲突..."
+              : `一键安全核查（已选 ${selectedMedIds.length} 种）`
+          }}
         </button>
       </view>
 
@@ -570,27 +749,60 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
           拍下密密麻麻的小字说明书，AI 自动提炼成 4 段好懂的核心信息，并可保存到药箱档案随时查看
         </text>
 
+        <!-- 拍读前置风险提示条 -->
+        <view class="leaflet-prewarn" data-testid="leaflet-prewarn">
+          <text class="leaflet-prewarn-text">
+            ⚠ 风险提示：AI 大白话提炼仅提供大概信息辅助阅读，可能存在识别误差或细节省略，实际用药一切以原版纸质药品说明书为准。
+          </text>
+        </view>
+
         <text class="sub-label">关联保存到家里药箱（选填）：</text>
-        <scroll-view class="chip-scroll" scroll-x :show-scrollbar="false" style="margin-bottom: 10px">
-          <view class="chip-row">
+        <view
+          class="leaflet-target-slot xs-pressable"
+          data-testid="open-leaflet-med-picker"
+          @click="showLeafletMedPicker = true"
+        >
+          <template v-if="targetLeafletMed">
+            <MedicineAvatar
+              :image-url="targetLeafletMed.image_url"
+              :category="targetLeafletMed.category"
+              :pin-count="targetLeafletMed.photo_annotations?.length || 0"
+              size="sm"
+            />
+            <view class="slot-info">
+              <view class="slot-name-row">
+                <text class="slot-name">{{ targetLeafletMed.name }}</text>
+                <text
+                  v-if="targetLeafletMed.has_leaflet_summary"
+                  class="slot-has-badge"
+                >
+                  已有摘要
+                </text>
+              </view>
+              <text class="slot-meta">
+                📍 {{ targetLeafletMed.location }} · 余
+                {{ formatQty(targetLeafletMed.available_qty) }}
+                {{ targetLeafletMed.unit || "" }}
+              </text>
+            </view>
+            <text class="slot-change">更换</text>
             <text
-              class="select-chip"
-              :class="{ 'is-active': targetLeafletMedId === null }"
-              @click="targetLeafletMedId = null"
+              class="slot-clear"
+              @click.stop="targetLeafletMedId = null"
             >
-              不关联保存
+              ×
             </text>
-            <text
-              v-for="med in medicines"
-              :key="med.id"
-              class="select-chip"
-              :class="{ 'is-active': targetLeafletMedId === med.id }"
-              @click="targetLeafletMedId = med.id"
-            >
-              {{ med.name }}
-            </text>
-          </view>
-        </scroll-view>
+          </template>
+          <template v-else>
+            <view class="slot-info">
+              <text class="slot-empty-title">不关联保存（仅临时查看）</text>
+              <text class="slot-meta">
+                点击从家里药箱中搜索或按实物图挑选要绑定的药品
+              </text>
+            </view>
+            <text class="picker-trigger-action">去选择 ›</text>
+          </template>
+        </view>
 
         <view class="name-read-row">
           <input
@@ -646,6 +858,12 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
           </text>
         </view>
 
+        <view class="leaflet-res-caution">
+          <text class="leaflet-res-caution-text">
+            ⚠ 以下为 AI 辅助阅读概览，具体用量与禁忌请务必核对原版纸质说明书
+          </text>
+        </view>
+
         <view class="leaflet-cards">
           <view class="leaflet-block block-teal">
             <text class="block-label">治什么（适应症）</text>
@@ -664,6 +882,9 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
             <text class="block-val">{{ leafletResult.summary.storage }}</text>
           </view>
         </view>
+
+        <!-- 专属说明书辅助阅读提醒 -->
+        <MedicalDisclaimer variant="leaflet" />
 
         <view class="save-bar">
           <text v-if="leafletResult.saved_to_medicine" class="saved-tip">
@@ -687,6 +908,38 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
         </view>
       </view>
     </view>
+
+    <!-- 关注用药人底部单选弹窗 -->
+    <PatientPickerModal
+      v-model:visible="showPatientPicker"
+      v-model="selectedPatientId"
+      :profiles="profiles"
+    />
+
+    <!-- 用药安全查：多选复选框选药弹窗 -->
+    <MedicinePickerModal
+      v-model:visible="showSafetyMedPicker"
+      mode="multiple"
+      :medicines="usableMedicines"
+      :selected-ids="selectedMedIds"
+      :max-select="6"
+      title="勾选要同时服用的药品"
+      subtitle="仅展示当前未过期且有可用余量的家庭在库药品（最多 6 种）"
+      @confirm="onSafetyMedsConfirmed"
+    />
+
+    <!-- 拍读说明书：单选关联药箱药品弹窗 -->
+    <MedicinePickerModal
+      v-model:visible="showLeafletMedPicker"
+      mode="single"
+      :medicines="medicines"
+      :selected-id="targetLeafletMedId"
+      title="关联保存到家里药箱"
+      subtitle="选择后可将本次提炼的大白话摘要保存到对应药品详情页"
+      :allow-clear-option="true"
+      :show-leaflet-filter="true"
+      @confirm="onLeafletMedConfirmed"
+    />
 
     <!-- 药箱体检简报弹窗 -->
     <view
@@ -806,7 +1059,89 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   box-shadow: 0 1px 4px rgba(17, 24, 22, 0.08);
 }
 
-.patient-card,
+.patient-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+.patient-bar-left {
+  flex: 1;
+  min-width: 0;
+}
+
+.patient-bar-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+
+.patient-bar-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.patient-bar-age {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  background-color: var(--color-primary-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.patient-bar-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.patient-bar-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.patient-bar-allergy {
+  font-size: 11px;
+  font-weight: 700;
+  color: #B91C1C;
+  background-color: #FDECEC;
+  padding: 1px 7px;
+  border-radius: 6px;
+}
+
+.patient-bar-chronic {
+  font-size: 11px;
+  font-weight: 600;
+  color: #B45309;
+  background-color: #FEF3C7;
+  padding: 1px 7px;
+  border-radius: 6px;
+}
+
+.patient-bar-hint {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.patient-switch-btn {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+  background-color: #EDF8F5;
+  padding: 5px 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
 .quick-q-card,
 .section-card,
 .safety-res-card,
@@ -820,38 +1155,6 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   font-weight: 600;
   color: var(--text-secondary);
   margin-bottom: 6px;
-}
-
-.chip-scroll {
-  width: 100%;
-  white-space: nowrap;
-  padding-bottom: 2px;
-}
-
-.chip-row {
-  display: inline-flex;
-  flex-wrap: nowrap;
-  gap: 8px;
-}
-
-.select-chip {
-  display: inline-block;
-  flex-shrink: 0;
-  white-space: nowrap;
-  padding: 5px 12px;
-  border-radius: 999px;
-  background-color: #F4F7F6;
-  border: 1px solid #D9E4E0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.select-chip.is-active {
-  background-color: var(--color-primary);
-  border-color: var(--color-primary);
-  color: #FFFFFF;
 }
 
 .q-head-row {
@@ -982,11 +1285,25 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   background-color: #F7FAF9;
   border: 1px solid #DCE8E4;
   border-radius: 8px;
   padding: 8px 10px;
   cursor: pointer;
+}
+
+.ref-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ref-info {
+  flex: 1;
+  min-width: 0;
 }
 
 .ref-name {
@@ -1006,6 +1323,7 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   font-size: 12px;
   font-weight: 700;
   color: var(--color-primary);
+  flex-shrink: 0;
 }
 
 .ask-box {
@@ -1048,28 +1366,239 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   margin-bottom: 10px;
 }
 
-.med-chip-grid {
+.picker-trigger-box {
   display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-  margin-bottom: 12px;
-}
-
-.med-pick-chip {
-  font-size: 12px;
-  font-weight: 600;
-  padding: 6px 11px;
-  border-radius: 8px;
-  background-color: #F4F7F6;
-  border: 1px solid #D9E4E0;
-  color: var(--text-secondary);
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background-color: #F3F9F7;
+  border: 1px solid #C6E2DA;
+  margin-bottom: 8px;
   cursor: pointer;
 }
 
-.med-pick-chip.is-picked {
-  background-color: var(--color-primary);
-  border-color: var(--color-primary);
-  color: #FFFFFF;
+.picker-trigger-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.picker-trigger-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.picker-trigger-action {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.quick-import-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background-color: #EEF6FB;
+  border: 1px solid #C5DFEF;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+.quick-import-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: #1D4E6E;
+}
+
+.quick-import-action {
+  font-size: 11px;
+  font-weight: 700;
+  color: #0F5C8C;
+  flex-shrink: 0;
+}
+
+.selected-tray {
+  margin-bottom: 12px;
+}
+
+.tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.tray-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.tray-clear {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.tray-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tray-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background-color: #F7FAF9;
+  border: 1px solid #DCE8E4;
+}
+
+.tray-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.tray-name {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.tray-meta {
+  display: block;
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 1px;
+}
+
+.tray-remove {
+  width: 24px;
+  height: 24px;
+  line-height: 22px;
+  text-align: center;
+  border-radius: 999px;
+  background-color: #E8F0ED;
+  color: var(--text-secondary);
+  font-size: 15px;
+  font-weight: 700;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.tray-empty {
+  padding: 12px 10px;
+  border-radius: 8px;
+  border: 1px dashed #D1DFDA;
+  background-color: #FAFCFB;
+  margin-bottom: 12px;
+  text-align: center;
+}
+
+.tray-empty-text {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.leaflet-prewarn {
+  background-color: #FFF8EC;
+  border: 1px solid #F2C98A;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+
+.leaflet-prewarn-text {
+  display: block;
+  font-size: 11px;
+  line-height: 1.5;
+  font-weight: 600;
+  color: #854D0E;
+}
+
+.leaflet-target-slot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: #F4F9F7;
+  border: 1px solid #CCE2DB;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+.slot-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.slot-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.slot-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.slot-has-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: #0F766E;
+  background-color: #DDF3EE;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.slot-empty-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.slot-meta {
+  display: block;
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.slot-change {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.slot-clear {
+  width: 22px;
+  height: 22px;
+  line-height: 20px;
+  text-align: center;
+  border-radius: 999px;
+  background-color: #E3ECE8;
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 700;
+  flex-shrink: 0;
 }
 
 .full-btn {
@@ -1183,6 +1712,19 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   font-size: 16px;
   font-weight: 700;
   color: var(--color-primary-dark);
+}
+
+.leaflet-res-caution {
+  background-color: #FEF3C7;
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+}
+
+.leaflet-res-caution-text {
+  font-size: 11px;
+  font-weight: 700;
+  color: #92400E;
 }
 
 .leaflet-cards {
@@ -1318,9 +1860,18 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
 }
 
 .is-care-mode .sub-label,
-.is-care-mode .select-chip,
-.is-care-mode .preset-q-chip {
+.is-care-mode .preset-q-chip,
+.is-care-mode .patient-switch-btn,
+.is-care-mode .picker-trigger-action {
   font-size: 15px;
+}
+
+.is-care-mode .patient-bar-name,
+.is-care-mode .picker-trigger-title,
+.is-care-mode .tray-name,
+.is-care-mode .slot-name,
+.is-care-mode .slot-empty-title {
+  font-size: 17px;
 }
 
 .is-care-mode .bubble-text,

@@ -19,6 +19,7 @@ import type {
 } from "@/api/types";
 import EmptyState from "@/components/EmptyState.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
+import MedicineAvatar from "@/components/MedicineAvatar.vue";
 import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
 import { useMedicineStore } from "@/stores/medicine";
 import { useUiStore } from "@/stores/ui";
@@ -396,11 +397,11 @@ async function toggleShowPaused(): Promise<void> {
           class="med-link-row"
           @click="goMedicineDetail(plan.med_id)"
         >
-          <image
-            v-if="plan.medicine_image_url"
-            :src="resolveMediaUrl(plan.medicine_image_url)"
-            mode="aspectFill"
-            class="plan-med-thumb"
+          <MedicineAvatar
+            :image-url="plan.medicine_image_url"
+            :category="plan.medicine_category"
+            :pin-count="plan.medicine_photo_annotations?.length || 0"
+            size="sm"
           />
           <text class="med-info-text">
             {{ plan.medicine_name }} · 每次 {{ formatQty(plan.dose_amount) }} {{ plan.dose_unit }} · {{ plan.medicine_location }}
@@ -1149,15 +1150,6 @@ async function toggleShowPaused(): Promise<void> {
 .is-care-mode .scope-tab {
   height: 42px;
   font-size: 16px;
-}
-
-.plan-med-thumb {
-  width: 42px;
-  height: 42px;
-  border-radius: 8px;
-  border: 1px solid #C8DDD7;
-  background-color: #EEF5F3;
-  flex-shrink: 0;
 }
 
 .plan-pin-row {

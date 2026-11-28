@@ -116,6 +116,7 @@ def _serialize_plan(
         family_id=plan.family_id,
         med_id=plan.med_id,
         medicine_name=med.name,
+        medicine_category=med.category or "",
         medicine_location=med.location,
         medicine_available_qty=available_qty,
         medicine_unit=unit,

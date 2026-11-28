@@ -65,6 +65,7 @@ class MedicationPlanOut(BaseModel):
     family_id: int
     med_id: int
     medicine_name: str
+    medicine_category: str = ""
     medicine_location: str
     medicine_available_qty: float
     medicine_unit: str | None = None

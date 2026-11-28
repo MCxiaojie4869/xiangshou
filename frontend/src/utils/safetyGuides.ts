@@ -46,21 +46,47 @@ export const SAFETY_GUIDES: SafetyGuideItem[] = [
   },
 ];
 
-export function getCategoryIcon(category: string): string {
+export type CategoryTone = "eye" | "stomach" | "wound" | "child" | "chronic" | "fever";
+
+export function getCategoryTone(category: string = ""): CategoryTone {
   if (category.includes("眼") || category.includes("五官")) {
-    return "/static/icons/cat-eye.png";
+    return "eye";
   }
   if (category.includes("胃") || category.includes("消化")) {
-    return "/static/icons/cat-stomach.png";
+    return "stomach";
   }
   if (category.includes("外伤") || category.includes("消毒") || category.includes("过敏")) {
-    return "/static/icons/cat-bandage.png";
+    return "wound";
   }
   if (category.includes("儿童")) {
-    return "/static/icons/cat-child.png";
+    return "child";
   }
   if (category.includes("慢病") || category.includes("维生") || category.includes("营养")) {
-    return "/static/icons/cat-heart.png";
+    return "chronic";
   }
+  return "fever";
+}
+
+export function getCategoryShortLabel(category: string = ""): string {
+  if (category.includes("眼") || category.includes("五官")) return "眼科";
+  if (category.includes("胃") || category.includes("消化")) return "肠胃";
+  if (category.includes("外伤") || category.includes("消毒")) return "外伤";
+  if (category.includes("过敏")) return "过敏";
+  if (category.includes("儿童")) return "儿童";
+  if (category.includes("慢病")) return "慢病";
+  if (category.includes("维生") || category.includes("营养")) return "营养";
+  if (category.includes("感冒") || category.includes("解热") || category.includes("镇痛") || category.includes("退烧") || category.includes("呼吸")) {
+    return "感冒";
+  }
+  return "常备";
+}
+
+export function getCategoryIcon(category: string = ""): string {
+  const tone = getCategoryTone(category);
+  if (tone === "eye") return "/static/icons/cat-eye.png";
+  if (tone === "stomach") return "/static/icons/cat-stomach.png";
+  if (tone === "wound") return "/static/icons/cat-bandage.png";
+  if (tone === "child") return "/static/icons/cat-child.png";
+  if (tone === "chronic") return "/static/icons/cat-heart.png";
   return "/static/icons/cat-fever.png";
 }

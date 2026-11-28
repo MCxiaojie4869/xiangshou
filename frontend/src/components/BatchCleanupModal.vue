@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { bulkDiscardBatchesApi, listExpiredBatchesApi } from "@/api/batch";
-import { resolveMediaUrl } from "@/api/request";
 import type { ExpiredBatchItemOut } from "@/api/types";
+import MedicineAvatar from "@/components/MedicineAvatar.vue";
 import { formatQty } from "@/utils/format";
 
 defineOptions({
@@ -137,11 +137,10 @@ async function handleConfirmCleanup(): Promise<void> {
               </text>
             </view>
 
-            <image
-              v-if="item.image_url"
-              :src="resolveMediaUrl(item.image_url)"
-              mode="aspectFill"
-              class="cleanup-thumb"
+            <MedicineAvatar
+              :image-url="item.image_url"
+              :category="item.category"
+              size="sm"
             />
             <view class="cleanup-info">
               <view class="cleanup-name-row">
@@ -309,13 +308,6 @@ async function handleConfirmCleanup(): Promise<void> {
   font-weight: 800;
   color: #FFFFFF;
   line-height: 1;
-}
-
-.cleanup-thumb {
-  width: 38px;
-  height: 38px;
-  border-radius: 8px;
-  flex-shrink: 0;
 }
 
 .cleanup-info {

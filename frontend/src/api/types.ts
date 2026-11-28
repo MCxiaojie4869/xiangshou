@@ -273,6 +273,7 @@ export interface MedicineListItem {
   min_stock: number;
   image_url?: string | null;
   photo_annotations?: PhotoAnnotationItem[];
+  has_leaflet_summary?: boolean;
   created_at: string;
   available_qty: number;
   total_qty: number;
@@ -305,6 +306,7 @@ export interface MedicineDetailOut {
   min_stock: number;
   image_url?: string | null;
   photo_annotations?: PhotoAnnotationItem[];
+  has_leaflet_summary?: boolean;
   created_at: string;
   available_qty: number;
   total_qty: number;
@@ -326,6 +328,8 @@ export interface RestockItemOut {
   unit: string | null;
   shortage: number;
   expired_batch_count: number;
+  image_url?: string | null;
+  photo_annotations?: PhotoAnnotationItem[];
 }
 
 export interface DashboardStatsOut {
@@ -566,6 +570,7 @@ export interface MedicationPlanOut {
   family_id: number;
   med_id: number;
   medicine_name: string;
+  medicine_category?: string;
   medicine_location: string;
   medicine_available_qty: number;
   medicine_unit: string | null;

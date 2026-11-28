@@ -11,6 +11,7 @@ import BottomNav from "@/components/BottomNav.vue";
 import EmptyState from "@/components/EmptyState.vue";
 import LocationPhotoModal from "@/components/LocationPhotoModal.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
+import MedicineAvatar from "@/components/MedicineAvatar.vue";
 import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
 import OnboardingGuideCard from "@/components/OnboardingGuideCard.vue";
 import SafetyGuideModal from "@/components/SafetyGuideModal.vue";
@@ -20,7 +21,6 @@ import { useRecognizeStore } from "@/stores/recognize";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import { TARGET_GROUPS, formatQty, formatRemainingText } from "@/utils/format";
-import { getCategoryIcon } from "@/utils/safetyGuides";
 
 const userStore = useUserStore();
 const medicineStore = useMedicineStore();
@@ -587,19 +587,12 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
           @click="goDetail(med)"
         >
           <view class="care-med-top-row">
-            <view v-if="med.image_url" class="care-med-thumb-wrap">
-              <image
-                :src="resolveMediaUrl(med.image_url)"
-                mode="aspectFill"
-                class="care-med-thumb"
-              />
-              <text
-                v-if="(med.photo_annotations?.length ?? 0) > 0"
-                class="thumb-pin-badge"
-              >
-                📌{{ med.photo_annotations?.length }}
-              </text>
-            </view>
+            <MedicineAvatar
+              :image-url="med.image_url"
+              :category="med.category"
+              :pin-count="med.photo_annotations?.length || 0"
+              size="lg"
+            />
             <view class="care-med-title-col">
               <view class="med-top">
                 <text class="care-med-name">{{ med.name }}</text>
@@ -1087,26 +1080,12 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
         >
           <view class="med-top">
             <view class="med-title-group">
-              <view v-if="med.image_url" class="med-thumb-box">
-                <image
-                  :src="resolveMediaUrl(med.image_url)"
-                  class="med-thumb-img"
-                  mode="aspectFill"
-                />
-                <text
-                  v-if="(med.photo_annotations?.length ?? 0) > 0"
-                  class="thumb-pin-badge"
-                >
-                  📌{{ med.photo_annotations?.length }}
-                </text>
-              </view>
-              <view v-else class="cat-icon-box">
-                <image
-                  :src="getCategoryIcon(med.category)"
-                  class="cat-icon"
-                  mode="aspectFit"
-                />
-              </view>
+              <MedicineAvatar
+                :image-url="med.image_url"
+                :category="med.category"
+                :pin-count="med.photo_annotations?.length || 0"
+                size="md"
+              />
               <text class="med-name">{{ med.name }}</text>
             </view>
             <StatusBadge :status="med.status" size="sm" />
@@ -2103,22 +2082,6 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
   min-width: 0;
 }
 
-.cat-icon-box {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background-color: #F2F7F5;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.cat-icon {
-  width: 19px;
-  height: 19px;
-}
-
 .med-name {
   font-size: 15px;
   font-weight: 700;
@@ -2605,36 +2568,6 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
   color: var(--text-secondary);
 }
 
-.med-thumb-box {
-  position: relative;
-  width: 56px;
-  height: 56px;
-  border-radius: 10px;
-  overflow: hidden;
-  border: 1px solid #C8DDD7;
-  background-color: #F2F7F5;
-  flex-shrink: 0;
-}
-
-.med-thumb-img {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.thumb-pin-badge {
-  position: absolute;
-  right: 2px;
-  top: 2px;
-  font-size: 9px;
-  font-weight: 700;
-  color: #FFFFFF;
-  background-color: rgba(198, 40, 40, 0.9);
-  padding: 1px 4px;
-  border-radius: 999px;
-  line-height: 1.2;
-}
-
 .med-pin-row {
   display: flex;
   flex-wrap: wrap;
@@ -2679,23 +2612,6 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
   align-items: center;
   gap: 12px;
   margin-bottom: 4px;
-}
-
-.care-med-thumb-wrap {
-  position: relative;
-  width: 72px;
-  height: 72px;
-  border-radius: 12px;
-  overflow: hidden;
-  border: 1.5px solid #B7DCD4;
-  background-color: #F2F7F5;
-  flex-shrink: 0;
-}
-
-.care-med-thumb {
-  width: 100%;
-  height: 100%;
-  display: block;
 }
 
 .care-med-title-col {

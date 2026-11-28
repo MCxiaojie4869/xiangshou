@@ -23,6 +23,7 @@ import type {
 import BatchCard from "@/components/BatchCard.vue";
 import LocationPhotoModal from "@/components/LocationPhotoModal.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
+import MedicineAvatar from "@/components/MedicineAvatar.vue";
 import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { useMedicineStore } from "@/stores/medicine";
@@ -36,7 +37,6 @@ import {
   getTodayIso,
 } from "@/utils/format";
 import { compressImageToBase64 } from "@/utils/image";
-import { getCategoryIcon } from "@/utils/safetyGuides";
 
 const userStore = useUserStore();
 const medicineStore = useMedicineStore();
@@ -503,13 +503,14 @@ function confirmDeleteMedicine(): void {
       <view class="card profile-card xs-fade-up">
         <view class="profile-top">
           <view class="title-with-icon">
-            <view class="cat-icon-box">
-              <image
-                :src="getCategoryIcon(detail.category)"
-                class="cat-icon"
-                mode="aspectFit"
-              />
-            </view>
+            <MedicineAvatar
+              :image-url="detail.image_url"
+              :category="detail.category"
+              :pin-count="detail.photo_annotations?.length || 0"
+              size="md"
+              :clickable="Boolean(resolvedPhotoUrl)"
+              @click="resolvedPhotoUrl && (showPhotoZoomModal = true)"
+            />
             <text class="med-title">{{ detail.name }}</text>
           </view>
           <StatusBadge :status="detail.status" />
@@ -662,7 +663,7 @@ function confirmDeleteMedicine(): void {
             <text class="leaflet-val">{{ detail.leaflet_summary.storage }}</text>
           </view>
         </view>
-        <MedicalDisclaimer variant="compact" />
+        <MedicalDisclaimer variant="leaflet" />
       </view>
 
       <!-- 批次列表 -->
@@ -1054,25 +1055,9 @@ function confirmDeleteMedicine(): void {
 .title-with-icon {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex: 1;
   min-width: 0;
-}
-
-.cat-icon-box {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background-color: #EDF7F5;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.cat-icon {
-  width: 21px;
-  height: 21px;
 }
 
 .med-title {

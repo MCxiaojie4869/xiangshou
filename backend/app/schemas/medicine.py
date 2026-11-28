@@ -189,6 +189,7 @@ class MedicineListItem(BaseModel):
     min_stock: int
     image_url: str | None = None
     photo_annotations: list[PhotoAnnotationItem] = Field(default_factory=list)
+    has_leaflet_summary: bool = False
     created_at: datetime
     available_qty: float
     total_qty: float
@@ -227,6 +228,7 @@ class MedicineDetailOut(BaseModel):
     min_stock: int
     image_url: str | None = None
     photo_annotations: list[PhotoAnnotationItem] = Field(default_factory=list)
+    has_leaflet_summary: bool = False
     created_at: datetime
     available_qty: float
     total_qty: float
@@ -250,6 +252,8 @@ class RestockItemOut(BaseModel):
     unit: str | None
     shortage: float
     expired_batch_count: int
+    image_url: str | None = None
+    photo_annotations: list[PhotoAnnotationItem] = Field(default_factory=list)
 
 
 class DashboardStatsOut(BaseModel):

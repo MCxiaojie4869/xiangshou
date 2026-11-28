@@ -4,6 +4,7 @@ import { onShow } from "@dcloudio/uni-app";
 import type { RestockItemOut } from "@/api/types";
 import BottomNav from "@/components/BottomNav.vue";
 import EmptyState from "@/components/EmptyState.vue";
+import MedicineAvatar from "@/components/MedicineAvatar.vue";
 import { useMedicineStore } from "@/stores/medicine";
 import { useUserStore } from "@/stores/user";
 import { formatQty } from "@/utils/format";
@@ -81,7 +82,15 @@ function goHome(): void {
         :style="{ animationDelay: `${Math.min(idx, 8) * 40}ms` }"
       >
         <view class="item-top">
-          <text class="item-name">{{ item.name }}</text>
+          <view class="item-title-group">
+            <MedicineAvatar
+              :image-url="item.image_url"
+              :category="item.category"
+              :pin-count="item.photo_annotations?.length || 0"
+              size="md"
+            />
+            <text class="item-name">{{ item.name }}</text>
+          </view>
           <text
             class="stock-pill"
             :class="item.available_qty <= 0 ? 'pill-zero' : 'pill-low'"
@@ -198,10 +207,21 @@ function goHome(): void {
   margin-bottom: 8px;
 }
 
+.item-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
 .item-name {
   font-size: 16px;
   font-weight: 700;
   color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .stock-pill {

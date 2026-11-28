@@ -314,6 +314,8 @@ def get_restock_list(
                     unit=summary["unit"],
                     shortage=shortage,
                     expired_batch_count=summary["expired_batch_count"],
+                    image_url=medicine.image_url,
+                    photo_annotations=parse_photo_annotations(medicine.photo_annotations),
                 )
             )
 
@@ -588,6 +590,7 @@ def list_medicines(
             min_stock=medicine.min_stock,
             image_url=medicine.image_url,
             photo_annotations=parse_photo_annotations(medicine.photo_annotations),
+            has_leaflet_summary=bool(_parse_leaflet_summary(medicine.leaflet_summary)),
             created_at=medicine.created_at,
             available_qty=summary["available_qty"],
             total_qty=summary["total_qty"],

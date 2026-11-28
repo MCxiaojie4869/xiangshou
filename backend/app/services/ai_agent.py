@@ -1337,9 +1337,13 @@ def execute_agent_action(
             if open_shelf_days <= 0:
                 raise HTTPException(status_code=400, detail="开封后有效天数必须大于 0")
 
-        image_url_to_save: str | None = None
-        if payload.get("save_uploaded_photo") and isinstance(payload.get("image_base64"), str) and payload["image_base64"].strip():
-            image_url_to_save = save_medicine_image_base64(payload["image_base64"].strip())
+        raw_image_b64 = (
+            payload["image_base64"].strip()
+            if payload.get("save_uploaded_photo")
+            and isinstance(payload.get("image_base64"), str)
+            and payload["image_base64"].strip()
+            else None
+        )
 
         note = str(payload.get("note") or "").strip()
 
@@ -1352,8 +1356,8 @@ def execute_agent_action(
             )
             if med is None:
                 raise HTTPException(status_code=404, detail="关联药品不存在或无权访问")
-            if image_url_to_save and not med.image_url:
-                med.image_url = image_url_to_save
+            if raw_image_b64 and not med.image_url:
+                med.image_url = save_medicine_image_base64(raw_image_b64, family_id)
             _, _, initial_status = compute_expiry_info(
                 expire_date=expire_date,
                 opened_at=opened_at,
@@ -1412,6 +1416,11 @@ def execute_agent_action(
 
         barcode = str(payload.get("barcode") or "").strip() or None
         approval_number = str(payload.get("approval_number") or "").strip() or None
+        image_url_to_save = (
+            save_medicine_image_base64(raw_image_b64, family_id)
+            if raw_image_b64
+            else None
+        )
 
         med = Medicine(
             family_id=family_id,

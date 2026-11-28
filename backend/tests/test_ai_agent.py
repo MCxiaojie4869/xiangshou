@@ -10,6 +10,7 @@ from app.schemas.recognize import (
     RecognizeFieldsOut,
 )
 from app.scripts.seed_catalog import seed_catalog_data
+from app.services.media_storage import delete_medicine_image_file
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -459,3 +460,91 @@ def test_agent_does_not_mismatch_same_dosage_form(client: TestClient, db_session
     assert act["payload"]["name"] == "生理海盐水洗鼻喷雾"
     assert act["payload"]["barcode"] == ""
     assert act["payload"]["approval_number"] == ""
+
+
+def test_agent_execute_add_and_append_with_uploaded_photo(client: TestClient):
+    reg = _register(client, "agent_photo_exec")
+    token = reg["access_token"]
+    tiny_png_b64 = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    future_exp = (date.today() + timedelta(days=300)).isoformat()
+    created_urls: list[str] = []
+
+    try:
+        # 1. Create new medicine with uploaded photo
+        res_create = client.post(
+            "/api/ai/agent/execute",
+            headers=_auth(token),
+            json={
+                "action_type": "add_medicine_or_batch",
+                "payload": {
+                    "mode": "create_medicine",
+                    "name": "带图新建感冒药",
+                    "category": "感冒解热",
+                    "location": "客厅药箱",
+                    "target_group": "成人通用",
+                    "qty": 1,
+                    "unit": "盒",
+                    "expire_date": future_exp,
+                    "save_uploaded_photo": True,
+                    "image_base64": tiny_png_b64,
+                },
+            },
+        )
+        assert res_create.status_code == 200, res_create.text
+        med_with_photo_id = res_create.json()["medicine_id"]
+        detail1 = client.get(f"/api/medicines/{med_with_photo_id}", headers=_auth(token)).json()
+        assert detail1["image_url"] and detail1["image_url"].startswith("/uploads/medicines/")
+        orig_img_url = detail1["image_url"]
+        created_urls.append(orig_img_url)
+
+        # 2. Append batch with uploaded photo on medicine that ALREADY has a photo -> preserves existing image, 200 OK
+        res_append_existing = client.post(
+            "/api/ai/agent/execute",
+            headers=_auth(token),
+            json={
+                "action_type": "add_medicine_or_batch",
+                "payload": {
+                    "mode": "append_batch",
+                    "matched_medicine_id": med_with_photo_id,
+                    "qty": 2,
+                    "unit": "盒",
+                    "expire_date": future_exp,
+                    "save_uploaded_photo": True,
+                    "image_base64": tiny_png_b64,
+                },
+            },
+        )
+        assert res_append_existing.status_code == 200, res_append_existing.text
+        detail1_after = client.get(f"/api/medicines/{med_with_photo_id}", headers=_auth(token)).json()
+        assert detail1_after["available_qty"] == 3.0
+        assert detail1_after["image_url"] == orig_img_url
+
+        # 3. Append batch with uploaded photo on medicine WITHOUT a photo -> saves photo and sets image_url
+        no_photo_med = _create_med(client, token, name="原本无图连花清瘟", category="感冒解热")
+        res_append_no_photo = client.post(
+            "/api/ai/agent/execute",
+            headers=_auth(token),
+            json={
+                "action_type": "add_medicine_or_batch",
+                "payload": {
+                    "mode": "append_batch",
+                    "matched_medicine_id": no_photo_med["id"],
+                    "qty": 1,
+                    "unit": "盒",
+                    "expire_date": future_exp,
+                    "save_uploaded_photo": True,
+                    "image_base64": tiny_png_b64,
+                },
+            },
+        )
+        assert res_append_no_photo.status_code == 200, res_append_no_photo.text
+        detail2_after = client.get(f"/api/medicines/{no_photo_med['id']}", headers=_auth(token)).json()
+        assert detail2_after["available_qty"] == 5.0
+        assert detail2_after["image_url"] and detail2_after["image_url"].startswith("/uploads/medicines/")
+        created_urls.append(detail2_after["image_url"])
+    finally:
+        for url in created_urls:
+            delete_medicine_image_file(url)

@@ -611,6 +611,7 @@ export interface AiAgentPendingAction {
 export interface AiAgentTurnRequest {
   message?: string;
   image_base64?: string | null;
+  images_base64?: string[] | null;
   patient_profile_id?: number | null;
   history?: AiChatMessage[];
 }

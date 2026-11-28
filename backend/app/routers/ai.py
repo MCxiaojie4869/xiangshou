@@ -105,6 +105,7 @@ async def ai_agent_turn_endpoint(
         family_id=current_user.family_id,
         message=payload.message,
         image_base64=payload.image_base64,
+        images_base64=payload.resolved_images,
         patient_profile_id=payload.patient_profile_id,
         history=[msg.model_dump() for msg in payload.history],
     )

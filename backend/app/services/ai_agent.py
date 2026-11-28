@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date, datetime
 from difflib import SequenceMatcher
 import json
@@ -29,6 +30,8 @@ from app.services.ai_assistant import (
     _to_ref_med,
 )
 from app.services.ai_recognize import (
+    _call_qwen_ocr,
+    _normalize_image_data_url,
     recognize_medicine_box,
     validate_and_normalize_expire_date,
 )
@@ -203,6 +206,10 @@ AGENT_TOOLS: list[dict[str, Any]] = [
                     "barcode": {"type": "string"},
                     "approval_number": {"type": "string"},
                     "note": {"type": "string"},
+                    "photo_index": {
+                        "type": "integer",
+                        "description": "当用户上传多张照片时，该药品对应的照片序号（1-based，如 1 表示第 1 张，默认 1）",
+                    },
                 },
                 "required": ["name"],
             },
@@ -469,6 +476,7 @@ def _build_add_medicine_action(
     family_id: int,
     raw_args: dict[str, Any],
     has_uploaded_photo: bool = False,
+    photo_count: int = 0,
 ) -> dict[str, Any]:
     name = str(raw_args.get("name") or "").strip()
     if not name:
@@ -573,6 +581,13 @@ def _build_add_medicine_action(
         ]
         summary_parts.append(f"需在卡片补充：{'、'.join(missing_labels)}")
 
+    effective_has_photo = has_uploaded_photo or photo_count > 0
+    try:
+        photo_idx = int(raw_args.get("photo_index") or 1)
+    except (TypeError, ValueError):
+        photo_idx = 1
+    photo_idx = max(1, min(photo_count, photo_idx)) if photo_count > 0 else max(1, photo_idx)
+
     payload = {
         "mode": mode,
         "matched_medicine_id": existing.id if existing is not None else None,
@@ -591,8 +606,9 @@ def _build_add_medicine_action(
         "barcode": (existing.barcode if existing else None) or raw_barcode or (top_cat["barcode"] if top_cat else None) or "",
         "approval_number": (existing.approval_number if existing else None) or raw_approval or (top_cat["approval_number"] if top_cat else None) or "",
         "note": str(raw_args.get("note") or "").strip(),
-        "has_uploaded_photo": has_uploaded_photo,
-        "save_uploaded_photo": has_uploaded_photo,
+        "has_uploaded_photo": effective_has_photo,
+        "save_uploaded_photo": effective_has_photo,
+        "photo_index": photo_idx,
     }
 
     return {
@@ -989,10 +1005,11 @@ async def run_agent_turn(
     family_id: int,
     message: str,
     image_base64: str | None = None,
+    images_base64: list[str] | None = None,
     patient_profile_id: int | None = None,
     history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Execute one live DeepSeek tool-calling turn with optional box photo OCR recognition."""
+    """Execute one live DeepSeek tool-calling turn with optional single/multi box photo OCR recognition."""
     inv = _summarize_cabinet_inventory(db, family_id)
     profiles = list(
         db.scalars(
@@ -1003,6 +1020,15 @@ async def run_agent_turn(
     )
     focus_patient = _resolve_patient_profile(db, family_id, patient_profile_id)
 
+    resolved_images: list[str] = []
+    seen_imgs: set[str] = set()
+    for raw_img in [*(images_base64 or []), *( [image_base64] if image_base64 else [] )]:
+        cleaned = (raw_img or "").strip()
+        if cleaned and cleaned not in seen_imgs:
+            seen_imgs.add(cleaned)
+            resolved_images.append(cleaned)
+    resolved_images = resolved_images[:6]
+
     tool_traces: list[dict[str, Any]] = []
     ref_meds_by_id: dict[int, dict[str, Any]] = {}
     pending_actions: list[dict[str, Any]] = []
@@ -1011,22 +1037,63 @@ async def run_agent_turn(
 
     vision_result = None
     vision_context = ""
-    if image_base64:
+    photo_count = len(resolved_images)
+    if photo_count == 1:
         vision_result = await recognize_medicine_box(
             db=db,
             family_id=family_id,
-            image_base64=image_base64,
+            image_base64=resolved_images[0],
         )
+    elif 2 <= photo_count <= 3:
+        vision_result = await recognize_medicine_box(
+            db=db,
+            family_id=family_id,
+            images_base64=resolved_images,
+        )
+    elif photo_count >= 4:
+        if not settings.QWEN_API_KEY.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="多图视觉识别需要配置 QWEN_API_KEY，请在 backend/.env 中配置后重试",
+            )
+        ocr_texts = await asyncio.gather(
+            *[_call_qwen_ocr(_normalize_image_data_url(u)) for u in resolved_images]
+        )
+        merged_ocr = "\n\n".join(
+            f"【照片{idx + 1}】\n{(txt or '').strip()}"
+            for idx, txt in enumerate(ocr_texts)
+        )
+        tool_traces.append(
+            {
+                "tool_name": "recognize_medicine_box",
+                "label": "多图视觉识别",
+                "summary": f"已解析 {photo_count} 张药盒实拍图",
+                "kind": "vision",
+            }
+        )
+        vision_context = (
+            f"\n\n【用户上传了 {photo_count} 张药盒实拍图，逐图 OCR 原文如下】\n"
+            f"{merged_ocr}\n"
+            "注意：如果多张照片属于同一药盒的不同面，请融合各面信息只调用 1 次 propose_add_medicine_or_batch 生成完整确认卡；"
+            f"如果照片包含多种不同药品，请分别为每种药调用一次 propose_add_medicine_or_batch，并填入对应照片序号 photo_index（1~{photo_count}）。"
+        )
+
+    if vision_result is not None:
         f = vision_result.fields
         tool_traces.append(
             {
                 "tool_name": "recognize_medicine_box",
-                "label": "药盒视觉识别",
-                "summary": f"识别到「{f.name.value or '未知药盒'}」",
+                "label": "多图视觉识别" if photo_count > 1 else "药盒视觉识别",
+                "summary": (
+                    f"共 {photo_count} 张图，初筛命中「{f.name.value or '未知药盒'}」"
+                    if photo_count > 1
+                    else f"识别到「{f.name.value or '未知药盒'}」"
+                ),
                 "kind": "vision",
             }
         )
-        vision_payload = {
+        vision_payload: dict[str, Any] = {
+            "photo_count": photo_count,
             "recognized_name": f.name.value,
             "barcode": f.barcode.value,
             "approval_number": f.approval_number.value,
@@ -1039,12 +1106,20 @@ async def run_agent_turn(
             "matched_family_location": vision_result.matched_family_location,
             "warnings": vision_result.warnings,
         }
+        if photo_count > 1 and vision_result.raw_ocr_text:
+            vision_payload["multi_photo_ocr_text"] = vision_result.raw_ocr_text
+        multi_hint = (
+            f"若这 {photo_count} 张图是同一药盒不同面，请融合全部信息生成 1 张确认卡；"
+            f"若包含多种不同药品，请分别为每种药调用 propose_add_medicine_or_batch 并标注 photo_index (1~{photo_count})。"
+            if photo_count > 1
+            else "请优先结合用户附言生成入库确认卡。"
+        )
         vision_context = (
-            "\n\n【用户同时上传了一张药盒实拍图，系统视觉识别结果如下，请优先结合用户附言生成入库确认卡】\n"
+            f"\n\n【用户上传了 {photo_count} 张药盒实拍图，系统视觉识别结果如下。{multi_hint}】\n"
             + json.dumps(vision_payload, ensure_ascii=False)
         )
 
-    user_content = (message.strip() or "请识别这张药盒照片并帮我准备入库确认卡。") + vision_context
+    user_content = (message.strip() or f"请识别这 {max(1, photo_count)} 张药盒照片并帮我准备入库确认卡。") + vision_context
     need_doctor = any(flag in (message or "") for flag in DOCTOR_RED_FLAGS)
 
     llm_messages: list[dict[str, Any]] = [
@@ -1153,7 +1228,8 @@ async def run_agent_turn(
                     db=db,
                     family_id=family_id,
                     raw_args=raw_args,
-                    has_uploaded_photo=bool(image_base64),
+                    has_uploaded_photo=photo_count > 0,
+                    photo_count=photo_count,
                 )
                 if res.get("ok"):
                     pending_actions.append(res["action"])

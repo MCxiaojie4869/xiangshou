@@ -38,11 +38,13 @@ const props = withDefaults(
     locationPhotos?: LocationPhotoOut[];
     healthProfiles?: HealthProfileOut[];
     attachedPhotoBase64?: string | null;
+    attachedPhotos?: string[];
   }>(),
   {
     locationPhotos: () => [],
     healthProfiles: () => [],
     attachedPhotoBase64: null,
+    attachedPhotos: () => [],
   },
 );
 
@@ -63,6 +65,30 @@ const showPatientPicker = ref(false);
 const defaultPickerDate = addDaysIso(getTodayIso(), 180);
 
 const p = props.action.payload || {};
+
+const resolvedAttachedPhotos = computed<string[]>(() => {
+  if (props.attachedPhotos && props.attachedPhotos.length > 0) {
+    return props.attachedPhotos.filter((item) => Boolean(item && item.trim()));
+  }
+  return props.attachedPhotoBase64 ? [props.attachedPhotoBase64] : [];
+});
+
+const initialPhotoIdx = (() => {
+  const list = resolvedAttachedPhotos.value;
+  if (list.length === 0) return 0;
+  const raw = Number(p.photo_index || 1);
+  if (!Number.isFinite(raw) || raw < 1) return 0;
+  return Math.min(list.length - 1, Math.floor(raw) - 1);
+})();
+
+const selectedPhotoIdx = ref<number>(initialPhotoIdx);
+
+const selectedCoverPhoto = computed<string>(
+  () =>
+    resolvedAttachedPhotos.value[selectedPhotoIdx.value] ||
+    resolvedAttachedPhotos.value[0] ||
+    "",
+);
 
 const draft = reactive({
   // add_medicine_or_batch
@@ -86,7 +112,7 @@ const draft = reactive({
   approval_number: String(p.approval_number || ""),
   note: String(p.note || ""),
   save_uploaded_photo: Boolean(
-    p.save_uploaded_photo && props.attachedPhotoBase64,
+    p.save_uploaded_photo && resolvedAttachedPhotos.value.length > 0,
   ),
 
   // take_medicine_fefo
@@ -351,11 +377,11 @@ async function handleConfirm(): Promise<void> {
       approval_number: draft.approval_number.trim() || null,
       note: draft.note.trim() || null,
       save_uploaded_photo: Boolean(
-        draft.save_uploaded_photo && props.attachedPhotoBase64,
+        draft.save_uploaded_photo && selectedCoverPhoto.value,
       ),
       image_base64:
-        draft.save_uploaded_photo && props.attachedPhotoBase64
-          ? props.attachedPhotoBase64
+        draft.save_uploaded_photo && selectedCoverPhoto.value
+          ? selectedCoverPhoto.value
           : null,
     };
   } else if (props.action.action_type === "take_medicine_fefo") {
@@ -592,20 +618,47 @@ async function handleConfirm(): Promise<void> {
           </view>
         </view>
 
-        <!-- 附带实拍图存储开关 -->
+        <!-- 附带实拍图存储开关与多图封面切换 -->
         <view
-          v-if="attachedPhotoBase64"
-          class="photo-attach-row"
-          @click="draft.save_uploaded_photo = !draft.save_uploaded_photo"
+          v-if="resolvedAttachedPhotos.length > 0"
+          class="photo-attach-wrap"
         >
-          <image :src="attachedPhotoBase64" mode="aspectFill" class="attach-thumb" />
-          <view class="attach-info">
-            <text class="attach-title">将实拍图保存为药品实物对照照</text>
-            <text class="attach-sub">
-              {{ draft.save_uploaded_photo ? "已勾选 · 入库后同步沉淀实物照" : "暂不保存实物照" }}
+          <view
+            class="photo-attach-row"
+            @click="draft.save_uploaded_photo = !draft.save_uploaded_photo"
+          >
+            <image :src="selectedCoverPhoto" mode="aspectFill" class="attach-thumb" />
+            <view class="attach-info">
+              <text class="attach-title">
+                {{
+                  resolvedAttachedPhotos.length > 1
+                    ? `保存第 ${selectedPhotoIdx + 1} 张实拍图为药品实物照`
+                    : "将实拍图保存为药品实物对照照"
+                }}
+              </text>
+              <text class="attach-sub">
+                {{ draft.save_uploaded_photo ? "已勾选 · 入库后同步沉淀实物照" : "暂不保存实物照" }}
+              </text>
+            </view>
+            <text class="attach-check">{{ draft.save_uploaded_photo ? "✓" : "" }}</text>
+          </view>
+
+          <view
+            v-if="resolvedAttachedPhotos.length > 1"
+            class="cover-pick-strip"
+          >
+            <text class="cover-pick-label">选用封面：</text>
+            <text
+              v-for="(_, idx) in resolvedAttachedPhotos"
+              :key="idx"
+              class="cover-pick-pill"
+              :class="{ 'is-active': selectedPhotoIdx === idx }"
+              :data-testid="`agent-card-cover-pick-${idx + 1}`"
+              @click="selectedPhotoIdx = idx"
+            >
+              图 {{ idx + 1 }}
             </text>
           </view>
-          <text class="attach-check">{{ draft.save_uploaded_photo ? "✓" : "" }}</text>
         </view>
       </view>
 
@@ -1159,15 +1212,51 @@ async function handleConfirm(): Promise<void> {
   color: #FFFFFF;
 }
 
-.photo-attach-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.photo-attach-wrap {
   background-color: #FFFFFF;
   border: 1px solid #D5E3DE;
   border-radius: 8px;
   padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.photo-attach-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   cursor: pointer;
+}
+
+.cover-pick-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed #DFEAE5;
+}
+
+.cover-pick-label {
+  font-size: 11px;
+  color: var(--text-secondary, #51635C);
+  font-weight: 600;
+}
+
+.cover-pick-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary, #51635C);
+  background-color: #EFF5F3;
+  padding: 2px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.cover-pick-pill.is-active {
+  background-color: var(--color-primary, #0F766E);
+  color: #FFFFFF;
 }
 
 .attach-thumb {

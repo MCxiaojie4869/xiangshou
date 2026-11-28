@@ -548,3 +548,89 @@ def test_agent_execute_add_and_append_with_uploaded_photo(client: TestClient):
     finally:
         for url in created_urls:
             delete_medicine_image_file(url)
+
+
+def test_agent_multi_photo_upload_and_photo_index(client: TestClient, monkeypatch):
+    reg = _register(client, "agent_multi_photo")
+    token = reg["access_token"]
+    captured_images: list[str] = []
+
+    async def fake_recognize(*, db, family_id, images_base64=None, image_base64=None):
+        if images_base64:
+            captured_images.extend(images_base64)
+        return RecognizeBoxResponse(
+            mode="pipeline",
+            stages=["stage1_qwen_vl_ocr", "stage2_catalog_top3_match"],
+            raw_ocr_text="【照片1】\n连花清瘟胶囊 有效期至2027-08-01\n\n【照片2】\n美林布洛芬混悬液 有效期至2027-09-01",
+            fields=RecognizeFieldsOut(
+                name=RecognizeFieldOut(value="连花清瘟胶囊", confidence="high", verified_by_catalog=True),
+                barcode=RecognizeFieldOut(value=None, confidence="low", verified_by_catalog=False),
+                approval_number=RecognizeFieldOut(value=None, confidence="low", verified_by_catalog=False),
+                category=RecognizeFieldOut(value="感冒解热", confidence="high", verified_by_catalog=True),
+                target_group=RecognizeFieldOut(value="成人通用", confidence="high", verified_by_catalog=True),
+                unit=RecognizeFieldOut(value="盒", confidence="high", verified_by_catalog=True),
+                expire_date=RecognizeFieldOut(value="2027-08-01", confidence="medium", verified_by_catalog=False),
+                open_shelf_days=RecognizeFieldOut(value=None, confidence="low", verified_by_catalog=False),
+                qty=RecognizeFieldOut(value=1, confidence="medium", verified_by_catalog=False),
+            ),
+            candidates=[],
+            warnings=[],
+            matched_family_medicine_id=None,
+            matched_family_location=None,
+            matched_family_min_stock=None,
+        )
+
+    turns = iter(
+        [
+            _make_llm_reply(
+                "",
+                [
+                    (
+                        "propose_add_medicine_or_batch",
+                        '{"name": "连花清瘟胶囊", "qty": 1, "unit": "盒", "expire_date": "2027-08-01", "location": "客厅药箱", "photo_index": 1}',
+                    ),
+                    (
+                        "propose_add_medicine_or_batch",
+                        '{"name": "美林布洛芬混悬液", "qty": 1, "unit": "瓶", "expire_date": "2027-09-01", "location": "儿童药箱", "photo_index": 2}',
+                    ),
+                ],
+            ),
+            _make_llm_reply("已为您识别并生成 2 张入库确认卡，分别关联对应照片，请确认。"),
+        ]
+    )
+
+    async def fake_llm(_messages, _tools):
+        return next(turns)
+
+    monkeypatch.setattr("app.services.ai_agent.recognize_medicine_box", fake_recognize)
+    monkeypatch.setattr("app.services.ai_agent._call_agent_llm", fake_llm)
+
+    res = client.post(
+        "/api/ai/agent/turn",
+        headers=_auth(token),
+        json={
+            "message": "刚买的两盒药放药箱",
+            "images_base64": [
+                "data:image/jpeg;base64,aW1nMQ==",
+                "data:image/jpeg;base64,aW1nMg==",
+            ],
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert len(captured_images) == 2
+    actions = res.json()["pending_actions"]
+    assert len(actions) == 2
+    assert actions[0]["payload"]["photo_index"] == 1
+    assert actions[1]["payload"]["photo_index"] == 2
+    assert actions[0]["payload"]["has_uploaded_photo"] is True
+
+    # Over 6 images rejected by schema validation
+    too_many = client.post(
+        "/api/ai/agent/turn",
+        headers=_auth(token),
+        json={
+            "message": "批量录药",
+            "images_base64": [f"data:image/jpeg;base64,a{i}" for i in range(7)],
+        },
+    )
+    assert too_many.status_code == 422

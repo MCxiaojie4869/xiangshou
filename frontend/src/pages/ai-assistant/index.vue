@@ -48,7 +48,7 @@ interface ChatBubble {
   id: number;
   role: "user" | "assistant";
   content: string;
-  imageBase64?: string | null;
+  imagesBase64?: string[];
   toolTraces?: AiAgentToolTrace[];
   referencedMedicines?: AiReferencedMedicine[];
   pendingActions?: AiAgentPendingAction[];
@@ -57,6 +57,8 @@ interface ChatBubble {
   needDoctor?: boolean;
   mode?: string;
 }
+
+const MAX_AGENT_PHOTOS = 6;
 
 const AGENT_STARTERS = [
   { tag: "查库存", icon: "🔍", text: "家里有哪些退烧或感冒可用药？" },
@@ -83,7 +85,7 @@ const showPatientPicker = ref(false);
 
 // Tab 1: Gemini-style AI Agent Hub + Briefing Report
 const chatInput = ref("");
-const pendingImageBase64 = ref<string | null>(null);
+const pendingImages = ref<string[]>([]);
 const expandedTraceIds = ref<Record<number, boolean>>({});
 const scrollTargetId = ref("");
 const asking = ref(false);
@@ -234,23 +236,66 @@ function markLeafletSavedInList(medId: number | null): void {
 
 function chooseAgentPhoto(): void {
   if (asking.value) return;
+  const remaining = MAX_AGENT_PHOTOS - pendingImages.value.length;
+  if (remaining <= 0) {
+    uni.showToast({ title: `单次最多上传 ${MAX_AGENT_PHOTOS} 张图片`, icon: "none" });
+    return;
+  }
   uni.chooseImage({
-    count: 1,
+    count: remaining,
     sizeType: ["compressed", "original"],
     sourceType: ["album", "camera"],
     success: async (res) => {
       const rawPaths = res.tempFilePaths;
-      const path = Array.isArray(rawPaths) ? rawPaths[0] : rawPaths;
-      if (!path) return;
+      const paths = (
+        Array.isArray(rawPaths) ? rawPaths : rawPaths ? [rawPaths] : []
+      ).slice(0, remaining);
+      if (paths.length === 0) return;
+      if (paths.length > 1) {
+        uni.showLoading({ title: `正在压缩 ${paths.length} 张图片...` });
+      }
       try {
-        pendingImageBase64.value = await compressImageToBase64(path, 1280, 0.8);
+        const compressedList = await Promise.all(
+          paths.map((p) => compressImageToBase64(p, 1080, 0.78)),
+        );
+        const existingSet = new Set(pendingImages.value);
+        for (const item of compressedList) {
+          if (item && !existingSet.has(item) && pendingImages.value.length < MAX_AGENT_PHOTOS) {
+            existingSet.add(item);
+            pendingImages.value.push(item);
+          }
+        }
       } catch (err) {
         uni.showToast({
-          title: err instanceof Error ? err.message : "图片压缩失败",
+          title: err instanceof Error ? err.message : "图片处理失败",
           icon: "none",
         });
+      } finally {
+        if (paths.length > 1) {
+          try {
+            uni.hideLoading();
+          } catch {
+            // ignore
+          }
+        }
       }
     },
+  });
+}
+
+function removePendingPhoto(idx: number): void {
+  pendingImages.value.splice(idx, 1);
+}
+
+function clearPendingPhotos(): void {
+  pendingImages.value = [];
+}
+
+function previewChatPhotos(urls: string[], currentIdx: number): void {
+  if (!urls || urls.length === 0) return;
+  uni.previewImage({
+    urls,
+    current: urls[currentIdx] || urls[0],
   });
 }
 
@@ -263,7 +308,7 @@ async function scrollToBottom(): Promise<void> {
 function startNewChat(): void {
   if (asking.value) return;
   chatList.value = [];
-  pendingImageBase64.value = null;
+  pendingImages.value = [];
   expandedTraceIds.value = {};
   scrollTargetId.value = "";
 }
@@ -307,21 +352,25 @@ async function handleActionExecuted(_res: AiAgentExecuteResponse): Promise<void>
 
 async function sendQuestion(presetText?: string): Promise<void> {
   const q = (presetText ?? chatInput.value).trim();
-  const img = presetText ? null : pendingImageBase64.value;
-  if (!q && !img) {
+  const imgs = presetText ? [] : [...pendingImages.value];
+  if (!q && imgs.length === 0) {
     uni.showToast({ title: "请输入指令或上传药盒照片", icon: "none" });
     return;
   }
   if (!presetText) {
     chatInput.value = "";
-    pendingImageBase64.value = null;
+    pendingImages.value = [];
   }
 
   chatList.value.push({
     id: nextBubbleId++,
     role: "user",
-    content: q || "请识别这张药盒照片并准备入库确认卡",
-    imageBase64: img,
+    content:
+      q ||
+      (imgs.length > 1
+        ? `请识别这 ${imgs.length} 张药盒照片并准备入库确认卡`
+        : "请识别这张药盒照片并准备入库确认卡"),
+    imagesBase64: imgs.length > 0 ? imgs : undefined,
   });
   await scrollToBottom();
 
@@ -334,7 +383,7 @@ async function sendQuestion(presetText?: string): Promise<void> {
   try {
     const res: AiAgentTurnResponse = await aiAgentTurnApi({
       message: q,
-      image_base64: img,
+      images_base64: imgs.length > 0 ? imgs : undefined,
       patient_profile_id: selectedPatientId.value,
       history,
     });
@@ -342,7 +391,7 @@ async function sendQuestion(presetText?: string): Promise<void> {
       id: nextBubbleId++,
       role: "assistant",
       content: res.answer,
-      imageBase64: img,
+      imagesBase64: imgs.length > 0 ? imgs : undefined,
       toolTraces: res.tool_traces,
       referencedMedicines: res.referenced_medicines,
       pendingActions: res.pending_actions,
@@ -714,11 +763,27 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
               <!-- 用户消息胶囊 -->
               <view v-if="msg.role === 'user'" class="user-pill">
                 <image
-                  v-if="msg.imageBase64"
-                  :src="msg.imageBase64"
+                  v-if="msg.imagesBase64 && msg.imagesBase64.length === 1"
+                  :src="msg.imagesBase64[0]"
                   mode="aspectFill"
                   class="user-msg-photo"
+                  @click="previewChatPhotos(msg.imagesBase64, 0)"
                 />
+                <view
+                  v-else-if="msg.imagesBase64 && msg.imagesBase64.length > 1"
+                  class="user-photo-grid"
+                  data-testid="user-multi-photo-grid"
+                >
+                  <view
+                    v-for="(src, pIdx) in msg.imagesBase64"
+                    :key="pIdx"
+                    class="user-photo-cell"
+                    @click="previewChatPhotos(msg.imagesBase64, pIdx)"
+                  >
+                    <image :src="src" mode="aspectFill" class="user-photo-thumb" />
+                    <text class="user-photo-idx">图{{ pIdx + 1 }}</text>
+                  </view>
+                </view>
                 <text class="user-pill-text">{{ msg.content }}</text>
               </view>
 
@@ -793,7 +858,7 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
                     :family-locations="familyLocations"
                     :location-photos="locationPhotos"
                     :health-profiles="profiles"
-                    :attached-photo-base64="msg.imageBase64"
+                    :attached-photos="msg.imagesBase64 || []"
                     @executed="handleActionExecuted"
                   />
                 </view>
@@ -865,13 +930,50 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
 
       <!-- 底部悬浮 Gemini 风格输入栏 -->
       <view class="gemini-composer-dock">
-        <view v-if="pendingImageBase64" class="pending-photo-bar">
-          <image :src="pendingImageBase64" mode="aspectFill" class="pending-photo-thumb" />
-          <view class="pending-photo-info">
-            <text class="pending-photo-title">已附药盒实拍图</text>
-            <text class="pending-photo-sub">补充几句话说明数量或存放位置后点击发送</text>
+        <view
+          v-if="pendingImages.length > 0"
+          class="pending-photos-tray"
+          data-testid="agent-pending-photos-tray"
+        >
+          <view class="pending-tray-head">
+            <text class="pending-tray-title">
+              已选 {{ pendingImages.length }}/{{ MAX_AGENT_PHOTOS }} 张（支持药盒多面或多种药）
+            </text>
+            <text class="pending-photo-remove" @click="clearPendingPhotos">清空</text>
           </view>
-          <text class="pending-photo-remove" @click="pendingImageBase64 = null">移除</text>
+          <scroll-view scroll-x class="pending-photos-scroll">
+            <view class="pending-photos-row">
+              <view
+                v-for="(src, idx) in pendingImages"
+                :key="idx"
+                class="pending-thumb-item"
+              >
+                <image
+                  :src="src"
+                  mode="aspectFill"
+                  class="pending-thumb-img"
+                  @click="previewChatPhotos(pendingImages, idx)"
+                />
+                <text class="pending-thumb-tag">图{{ idx + 1 }}</text>
+                <text
+                  class="pending-thumb-del"
+                  :data-testid="`agent-remove-photo-${idx}`"
+                  @click.stop="removePendingPhoto(idx)"
+                >
+                  ×
+                </text>
+              </view>
+              <view
+                v-if="pendingImages.length < MAX_AGENT_PHOTOS"
+                class="pending-add-more xs-pressable"
+                data-testid="agent-add-more-photo-btn"
+                @click="chooseAgentPhoto"
+              >
+                <text class="pending-add-plus">+</text>
+                <text class="pending-add-text">加图</text>
+              </view>
+            </view>
+          </scroll-view>
         </view>
 
         <view class="gemini-composer-pill">
@@ -2017,46 +2119,119 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   line-height: 1;
 }
 
-.pending-photo-bar {
+.pending-photos-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background-color: #FFFFFF;
+  border: 1px solid #C5DFD8;
+  box-shadow: 0 2px 10px rgba(10, 70, 65, 0.06);
+}
+
+.pending-tray-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 12px;
-  background-color: #F4FAF8;
-  border: 1px solid #B7DDD3;
+  justify-content: space-between;
+  gap: 8px;
 }
 
-.pending-photo-thumb {
-  width: 44px;
-  height: 44px;
-  border-radius: 8px;
-  flex-shrink: 0;
-}
-
-.pending-photo-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.pending-photo-title {
-  display: block;
-  font-size: 12px;
+.pending-tray-title {
+  font-size: 11px;
   font-weight: 700;
   color: var(--color-primary-dark);
 }
 
-.pending-photo-sub {
+.pending-photos-scroll {
+  width: 100%;
+  white-space: nowrap;
+}
+
+.pending-photos-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.pending-thumb-item {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #C2DCD5;
+  flex-shrink: 0;
+}
+
+.pending-thumb-img {
+  width: 100%;
+  height: 100%;
   display: block;
-  font-size: 11px;
-  color: var(--text-secondary);
+}
+
+.pending-thumb-tag {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background-color: rgba(17, 24, 22, 0.68);
+  padding: 1px 4px;
+  border-radius: 999px;
+  line-height: 1.2;
+}
+
+.pending-thumb-del {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  line-height: 16px;
+  text-align: center;
+  border-radius: 999px;
+  background-color: rgba(166, 27, 27, 0.88);
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pending-add-more {
+  width: 58px;
+  height: 58px;
+  border-radius: 10px;
+  border: 1.5px dashed #9AC9BE;
+  background-color: #F4FAF8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.pending-add-plus {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--color-primary);
+  line-height: 1.1;
+}
+
+.pending-add-text {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-primary-dark);
 }
 
 .pending-photo-remove {
   font-size: 12px;
   font-weight: 600;
   color: var(--status-urgent);
-  padding: 4px 6px;
+  padding: 2px 6px;
   flex-shrink: 0;
   cursor: pointer;
 }
@@ -2111,6 +2286,41 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   height: 105px;
   border-radius: 8px;
   border: 1px solid #B7D8D0;
+}
+
+.user-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 66px);
+  gap: 5px;
+}
+
+.user-photo-cell {
+  position: relative;
+  width: 66px;
+  height: 66px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+}
+
+.user-photo-thumb {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.user-photo-idx {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background-color: rgba(17, 24, 22, 0.65);
+  padding: 1px 4px;
+  border-radius: 999px;
+  line-height: 1.2;
 }
 
 .action-cards-stack,

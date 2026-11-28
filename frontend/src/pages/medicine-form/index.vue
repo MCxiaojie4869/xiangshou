@@ -27,9 +27,9 @@ import { useMedicineStore } from "@/stores/medicine";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import {
+  LOCATION_HINT_EXAMPLES,
   OPEN_SHELF_PRESETS,
   PRESET_CATEGORIES,
-  PRESET_LOCATIONS,
   PRESET_UNITS,
   TARGET_GROUPS,
   addDaysIso,
@@ -73,7 +73,7 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null;
 const medForm = reactive({
   name: "",
   category: "感冒解热",
-  location: "客厅药箱",
+  location: "",
   targetGroup: "成人通用" as TargetGroup,
   minStock: "1",
   barcode: "",
@@ -110,13 +110,13 @@ const submitButtonText = computed(() => {
 
 const submitSummaryText = computed(() => {
   if (mode.value === "edit") {
-    return `${medForm.location || "客厅药箱"} · 预警线 ${medForm.minStock || "1"}`;
+    return `${medForm.location || "待填存放位置"} · 预警线 ${medForm.minStock || "1"}`;
   }
   if (mode.value === "batch") {
     return `补录 ${batchForm.qty || "1"} ${batchForm.unit || "盒"} · ${batchForm.expireDate}`;
   }
   if (!includeInitialBatch.value) {
-    return `仅建档 · ${medForm.location || "客厅药箱"}`;
+    return `仅建档 · ${medForm.location || "待填存放位置"}`;
   }
   return `首批 ${batchForm.qty || "1"} ${batchForm.unit || "盒"} · 至 ${batchForm.expireDate}`;
 });
@@ -125,7 +125,6 @@ const locationOptions = computed<string[]>(() => {
   const seen = new Set<string>();
   const ordered: string[] = [];
   for (const loc of [
-    ...PRESET_LOCATIONS,
     ...(medicineStore.dashboard?.locations || []),
     ...locationPhotos.value.map((p) => p.location_name),
     medForm.location,
@@ -442,7 +441,8 @@ async function handleSubmit(): Promise<void> {
     return;
   }
   if (!medForm.location.trim()) {
-    uni.showToast({ title: "请选择存放位置", icon: "none" });
+    uni.showToast({ title: "请填写或选择存放位置", icon: "none" });
+    showLocationPicker.value = true;
     return;
   }
   const minStock = Math.floor(Number(medForm.minStock));
@@ -558,7 +558,12 @@ async function handleSubmit(): Promise<void> {
           </text>
           <view class="preview-tags">
             <text class="preview-tag">{{ medForm.category }}</text>
-            <text class="preview-tag">📍 {{ medForm.location }}</text>
+            <text
+              class="preview-tag"
+              :class="{ 'preview-tag-empty': !medForm.location.trim() }"
+            >
+              📍 {{ medForm.location.trim() || "待填存放位置" }}
+            </text>
             <text class="preview-tag">{{ medForm.targetGroup }}</text>
           </view>
         </view>
@@ -674,16 +679,26 @@ async function handleSubmit(): Promise<void> {
         <view class="picker-row-left">
           <text class="picker-row-label">药箱存放位置 *</text>
           <view class="picker-val-wrap">
-            <text class="picker-row-val">📍 {{ medForm.location }}</text>
             <text
-              v-if="hasPhotoForLocation(medForm.location)"
+              v-if="medForm.location.trim()"
+              class="picker-row-val"
+            >
+              📍 {{ medForm.location }}
+            </text>
+            <text v-else class="picker-row-placeholder">
+              请添加或选择存放位置
+            </text>
+            <text
+              v-if="medForm.location.trim() && hasPhotoForLocation(medForm.location)"
               class="loc-photo-pill"
             >
               实景图
             </text>
           </view>
         </view>
-        <text class="picker-row-arrow">选择 ›</text>
+        <text class="picker-row-arrow">
+          {{ locationOptions.length > 0 ? "选择 ›" : "去添加 ›" }}
+        </text>
       </view>
 
       <!-- 三段式适用人群控件 -->
@@ -973,20 +988,23 @@ async function handleSubmit(): Promise<void> {
       v-model:visible="showCategoryPicker"
       v-model="medForm.category"
       title="选择症状分类"
-      subtitle="决定药箱分类筛选与缺省封面图标"
+      subtitle="选规范居家分类，或在下方自定义（自定义自动使用「其他」图标）"
       layout="grid"
       :options="categoryPickerOptions"
-      custom-placeholder="输入自定义症状分类..."
+      custom-placeholder="输入自定义症状分类（自动配「其他」图标）"
     />
 
     <OptionPickerModal
       v-model:visible="showLocationPicker"
       v-model="medForm.location"
-      title="选择药箱存放位置"
-      subtitle="含家庭已有分区，标注「实景图」的位置已上传收纳现场照"
+      title="选择或添加存放位置"
+      :subtitle="locationPickerOptions.length > 0 ? '选择本家庭已有分区，或在下方新建位置' : '首次录入，请手动添加家里的第一个存放位置'"
       layout="list"
       :options="locationPickerOptions"
-      custom-placeholder="输入自定义存放位置（如：玄关抽屉）"
+      empty-text="当前家庭药箱还没有存放位置，请在下方手动输入添加"
+      custom-placeholder="输入存放位置名称（如：主卧床头抽屉）"
+      :custom-hint-text="`参考写法：${LOCATION_HINT_EXAMPLES.join('、')}`"
+      custom-button-text="确定"
     />
 
     <OptionPickerModal
@@ -1086,6 +1104,11 @@ async function handleSubmit(): Promise<void> {
   background-color: #EAF2EF;
   padding: 2px 7px;
   border-radius: 6px;
+}
+
+.preview-tag-empty {
+  color: #8A9A94;
+  background-color: #F2F5F4;
 }
 
 .photo-compact-btn {
@@ -1318,6 +1341,12 @@ async function handleSubmit(): Promise<void> {
   font-size: 14px;
   font-weight: 700;
   color: var(--text-main);
+}
+
+.picker-row-placeholder {
+  font-size: 13px;
+  font-weight: 600;
+  color: #8A9A94;
 }
 
 .loc-photo-pill {

@@ -46,39 +46,94 @@ export const SAFETY_GUIDES: SafetyGuideItem[] = [
   },
 ];
 
-export type CategoryTone = "eye" | "stomach" | "wound" | "child" | "chronic" | "fever";
+export type CategoryTone =
+  | "eye"
+  | "stomach"
+  | "wound"
+  | "child"
+  | "chronic"
+  | "fever"
+  | "other";
 
 export function getCategoryTone(category: string = ""): CategoryTone {
-  if (category.includes("眼") || category.includes("五官")) {
+  if (
+    category.includes("眼") ||
+    category.includes("五官") ||
+    category.includes("口腔") ||
+    category.includes("咽喉")
+  ) {
     return "eye";
   }
-  if (category.includes("胃") || category.includes("消化")) {
+  if (
+    category.includes("胃") ||
+    category.includes("消化") ||
+    category.includes("肠")
+  ) {
     return "stomach";
   }
-  if (category.includes("外伤") || category.includes("消毒") || category.includes("过敏")) {
+  if (
+    category.includes("外伤") ||
+    category.includes("消毒") ||
+    category.includes("过敏") ||
+    category.includes("皮肤")
+  ) {
     return "wound";
   }
-  if (category.includes("儿童")) {
+  if (category.includes("儿童") || category.includes("小儿")) {
     return "child";
   }
-  if (category.includes("慢病") || category.includes("维生") || category.includes("营养")) {
+  if (
+    category.includes("慢病") ||
+    category.includes("心脑") ||
+    category.includes("降压") ||
+    category.includes("降糖") ||
+    category.includes("维生") ||
+    category.includes("营养")
+  ) {
     return "chronic";
   }
-  return "fever";
+  if (
+    category.includes("感冒") ||
+    category.includes("解热") ||
+    category.includes("退烧") ||
+    category.includes("镇痛") ||
+    category.includes("呼吸") ||
+    category.includes("止咳")
+  ) {
+    return "fever";
+  }
+  return "other";
 }
 
 export function getCategoryShortLabel(category: string = ""): string {
-  if (category.includes("眼") || category.includes("五官")) return "眼科";
-  if (category.includes("胃") || category.includes("消化")) return "肠胃";
+  if (category.includes("口腔") || category.includes("咽喉")) return "口腔";
+  if (category.includes("眼")) return "眼科";
+  if (category.includes("五官")) return "五官";
+  if (category.includes("皮肤")) return "皮肤";
+  if (
+    category.includes("胃") ||
+    category.includes("消化") ||
+    category.includes("肠")
+  ) {
+    return "肠胃";
+  }
   if (category.includes("外伤") || category.includes("消毒")) return "外伤";
   if (category.includes("过敏")) return "过敏";
-  if (category.includes("儿童")) return "儿童";
+  if (category.includes("儿童") || category.includes("小儿")) return "儿童";
   if (category.includes("慢病")) return "慢病";
   if (category.includes("维生") || category.includes("营养")) return "营养";
-  if (category.includes("感冒") || category.includes("解热") || category.includes("镇痛") || category.includes("退烧") || category.includes("呼吸")) {
+  if (category.includes("呼吸") || category.includes("止咳")) return "止咳";
+  if (
+    category.includes("感冒") ||
+    category.includes("解热") ||
+    category.includes("镇痛") ||
+    category.includes("退烧")
+  ) {
     return "感冒";
   }
-  return "常备";
+  if (category.includes("其他")) return "其他";
+  const clean = category.trim();
+  return clean ? clean.slice(0, 2) : "其他";
 }
 
 export function getCategoryIcon(category: string = ""): string {
@@ -88,5 +143,6 @@ export function getCategoryIcon(category: string = ""): string {
   if (tone === "wound") return "/static/icons/cat-bandage.png";
   if (tone === "child") return "/static/icons/cat-child.png";
   if (tone === "chronic") return "/static/icons/cat-heart.png";
-  return "/static/icons/cat-fever.png";
+  if (tone === "fever") return "/static/icons/cat-fever.png";
+  return "/static/icons/cat-other.png";
 }

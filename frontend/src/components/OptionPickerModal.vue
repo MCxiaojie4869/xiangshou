@@ -25,12 +25,18 @@ const props = withDefaults(
     allowCustom?: boolean;
     customPlaceholder?: string;
     layout?: "list" | "grid";
+    emptyText?: string;
+    customHintText?: string;
+    customButtonText?: string;
   }>(),
   {
     subtitle: "",
     allowCustom: true,
     customPlaceholder: "输入自定义内容...",
     layout: "list",
+    emptyText: "",
+    customHintText: "",
+    customButtonText: "确定",
   },
 );
 
@@ -81,7 +87,11 @@ function submitCustom(): void {
         <text class="op-close" @click="close">关闭</text>
       </view>
 
-      <scroll-view scroll-y class="op-scroll">
+      <view v-if="options.length === 0 && emptyText" class="op-empty-box">
+        <text class="op-empty-text">{{ emptyText }}</text>
+      </view>
+
+      <scroll-view v-else scroll-y class="op-scroll">
         <view v-if="layout === 'grid'" class="op-grid">
           <view
             v-for="opt in options"
@@ -130,21 +140,25 @@ function submitCustom(): void {
         </view>
       </scroll-view>
 
-      <view v-if="allowCustom" class="op-custom-bar">
-        <input
-          v-model="customInput"
-          class="op-custom-input"
-          type="text"
-          :placeholder="customPlaceholder"
-          @confirm="submitCustom"
-        />
-        <button
-          class="btn-primary op-custom-btn xs-pressable"
-          data-testid="opt-custom-confirm"
-          @click="submitCustom"
-        >
-          确定
-        </button>
+      <view v-if="allowCustom" class="op-custom-section">
+        <view class="op-custom-bar">
+          <input
+            v-model="customInput"
+            class="op-custom-input"
+            type="text"
+            maxlength="50"
+            :placeholder="customPlaceholder"
+            @confirm="submitCustom"
+          />
+          <button
+            class="btn-primary op-custom-btn xs-pressable"
+            data-testid="opt-custom-confirm"
+            @click="submitCustom"
+          >
+            {{ customButtonText }}
+          </button>
+        </view>
+        <text v-if="customHintText" class="op-custom-hint">{{ customHintText }}</text>
       </view>
     </view>
   </view>
@@ -339,13 +353,30 @@ function submitCustom(): void {
   background-color: var(--color-primary, #0F766E);
 }
 
+.op-empty-box {
+  background-color: #F6F9F8;
+  border: 1px dashed #CBD9D4;
+  border-radius: 12px;
+  padding: 20px 14px;
+  text-align: center;
+}
+
+.op-empty-text {
+  font-size: 13px;
+  color: var(--text-secondary, #51635C);
+  line-height: 1.5;
+}
+
+.op-custom-section {
+  padding-top: 12px;
+  margin-top: 10px;
+  border-top: 1px solid #E8F0ED;
+}
+
 .op-custom-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-top: 12px;
-  margin-top: 10px;
-  border-top: 1px solid #E8F0ED;
 }
 
 .op-custom-input {
@@ -365,5 +396,13 @@ function submitCustom(): void {
   font-size: 13px;
   padding: 0 16px;
   flex-shrink: 0;
+}
+
+.op-custom-hint {
+  display: block;
+  font-size: 11px;
+  color: #8A9A94;
+  margin-top: 6px;
+  line-height: 1.45;
 }
 </style>

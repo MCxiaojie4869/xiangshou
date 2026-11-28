@@ -175,6 +175,11 @@ function handleTap(): void {
   border-color: #D2CDF4;
 }
 
+.tone-other {
+  background: linear-gradient(155deg, #F1F5F8 0%, #E2EBF0 100%);
+  border-color: #C7D6DF;
+}
+
 .ma-cat-icon {
   display: block;
 }

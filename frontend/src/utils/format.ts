@@ -23,25 +23,24 @@ export const ACTION_META: Record<
 
 export const PRESET_CATEGORIES = [
   "感冒解热",
+  "呼吸止咳",
   "消化肠胃",
   "五官眼科",
+  "口腔咽喉",
+  "皮肤用药",
   "外伤消毒",
   "抗过敏",
-  "儿童常备",
   "慢病常备",
-  "呼吸止咳",
+  "儿童常备",
   "维生素营养",
-];
+  "其他常备",
+] as const;
 
-export const PRESET_LOCATIONS = [
+export const LOCATION_HINT_EXAMPLES = [
   "客厅药箱",
+  "主卧床头抽屉",
   "冰箱冷藏层",
-  "床头柜",
-  "儿童药箱",
-  "老人卧室药盒",
-  "随身急救包",
-  "餐厅营养角",
-];
+] as const;
 
 export const PRESET_UNITS = ["盒", "粒", "片", "瓶", "袋", "支", "管"];
 

@@ -28,9 +28,9 @@ import { useRecognizeStore } from "@/stores/recognize";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import {
+  LOCATION_HINT_EXAMPLES,
   OPEN_SHELF_PRESETS,
   PRESET_CATEGORIES,
-  PRESET_LOCATIONS,
   PRESET_UNITS,
   TARGET_GROUPS,
   addDaysIso,
@@ -100,7 +100,7 @@ const form = reactive({
   barcode: "",
   approvalNumber: "",
   category: "感冒解热",
-  location: "客厅药箱",
+  location: "",
   targetGroup: "成人通用" as TargetGroup,
   minStock: "1",
   qty: "1",
@@ -257,7 +257,6 @@ const locationOptions = computed<string[]>(() => {
   const seen = new Set<string>();
   const ordered: string[] = [];
   for (const loc of [
-    ...PRESET_LOCATIONS,
     ...(medicineStore.dashboard?.locations || []),
     ...locationPhotos.value.map((p) => p.location_name),
     form.location,
@@ -345,9 +344,7 @@ function hydrateFromStore(): void {
     matchedFamilyMedId.value = res.matched_family_medicine_id;
     matchedFamilyLocation.value = res.matched_family_location;
     appendToExisting.value = Boolean(res.matched_family_medicine_id);
-    if (res.matched_family_location) {
-      form.location = res.matched_family_location;
-    }
+    form.location = res.matched_family_location || "";
     if (res.matched_family_min_stock !== null && res.matched_family_min_stock !== undefined) {
       form.minStock = String(res.matched_family_min_stock);
     }
@@ -390,7 +387,7 @@ function hydrateFromStore(): void {
     form.name = b.name || "";
     form.approvalNumber = b.approval_number || "";
     form.category = b.category || "感冒解热";
-    form.location = b.location || "客厅药箱";
+    form.location = b.location || "";
     form.targetGroup = b.target_group || "成人通用";
     form.minStock = b.min_stock !== null && b.min_stock !== undefined ? String(b.min_stock) : "1";
     form.unit = b.default_unit || "盒";
@@ -630,6 +627,11 @@ async function handleConfirmSubmit(): Promise<void> {
       return;
     }
   }
+  if ((!appendToExisting.value || !matchedFamilyMedId.value) && !form.location.trim()) {
+    uni.showToast({ title: "请填写或选择存放位置", icon: "none" });
+    showLocationPicker.value = true;
+    return;
+  }
 
   submitting.value = true;
   try {
@@ -672,7 +674,7 @@ async function handleConfirmSubmit(): Promise<void> {
         barcode: form.barcode.trim() || null,
         approval_number: form.approvalNumber.trim() || null,
         category: form.category.trim() || "感冒解热",
-        location: form.location.trim() || "客厅药箱",
+        location: form.location.trim(),
         target_group: form.targetGroup,
         min_stock: Math.max(0, Math.floor(Number(form.minStock) || 1)),
         image_url: uploadedPhotoUrl,
@@ -1041,16 +1043,23 @@ async function handleConfirmSubmit(): Promise<void> {
             <view class="picker-row-left">
               <text class="picker-row-label">药箱存放位置 *</text>
               <view class="picker-val-wrap">
-                <text class="picker-row-val">📍 {{ form.location }}</text>
+                <text v-if="form.location.trim()" class="picker-row-val">
+                  📍 {{ form.location }}
+                </text>
+                <text v-else class="picker-row-placeholder">
+                  请添加或选择存放位置
+                </text>
                 <text
-                  v-if="hasPhotoForLocation(form.location)"
+                  v-if="form.location.trim() && hasPhotoForLocation(form.location)"
                   class="loc-photo-pill"
                 >
                   实景图
                 </text>
               </view>
             </view>
-            <text class="picker-row-arrow">选择 ›</text>
+            <text class="picker-row-arrow">
+              {{ locationOptions.length > 0 ? "选择 ›" : "去添加 ›" }}
+            </text>
           </view>
 
           <view class="field-group">
@@ -1160,19 +1169,23 @@ async function handleConfirmSubmit(): Promise<void> {
       v-model:visible="showCategoryPicker"
       v-model="form.category"
       title="选择症状分类"
+      subtitle="选规范居家分类，或在下方自定义（自定义自动使用「其他」图标）"
       layout="grid"
       :options="categoryPickerOptions"
-      custom-placeholder="输入自定义症状分类..."
+      custom-placeholder="输入自定义症状分类（自动配「其他」图标）"
     />
 
     <OptionPickerModal
       v-model:visible="showLocationPicker"
       v-model="form.location"
-      title="选择药箱存放位置"
-      subtitle="含家庭已有分区与实景照标记"
+      title="选择或添加存放位置"
+      :subtitle="locationPickerOptions.length > 0 ? '选择本家庭已有分区，或在下方新建位置' : '首次录入，请手动添加家里的第一个存放位置'"
       layout="list"
       :options="locationPickerOptions"
-      custom-placeholder="输入自定义存放位置..."
+      empty-text="当前家庭药箱还没有存放位置，请在下方手动输入添加"
+      custom-placeholder="输入存放位置名称（如：主卧床头抽屉）"
+      :custom-hint-text="`参考写法：${LOCATION_HINT_EXAMPLES.join('、')}`"
+      custom-button-text="确定"
     />
 
     <OptionPickerModal
@@ -1742,6 +1755,12 @@ async function handleConfirmSubmit(): Promise<void> {
   font-size: 14px;
   font-weight: 700;
   color: var(--text-main);
+}
+
+.picker-row-placeholder {
+  font-size: 13px;
+  font-weight: 600;
+  color: #8A9A94;
 }
 
 .loc-photo-pill {

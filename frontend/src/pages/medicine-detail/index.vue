@@ -25,13 +25,17 @@ import LocationPhotoModal from "@/components/LocationPhotoModal.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import MedicineAvatar from "@/components/MedicineAvatar.vue";
 import MedicinePhotoAnnotator from "@/components/MedicinePhotoAnnotator.vue";
+import OptionPickerModal, {
+  type PickerOptionItem,
+} from "@/components/OptionPickerModal.vue";
+import PatientPickerModal from "@/components/PatientPickerModal.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { useMedicineStore } from "@/stores/medicine";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import {
+  LOCATION_HINT_EXAMPLES,
   OPEN_SHELF_PRESETS,
-  PRESET_LOCATIONS,
   computePreviewEffectiveDate,
   formatQty,
   getTodayIso,
@@ -54,6 +58,7 @@ const takeNote = ref("");
 const taking = ref(false);
 const healthProfiles = ref<HealthProfileOut[]>([]);
 const selectedPatientId = ref<number | null>(null);
+const showPatientPicker = ref(false);
 
 // FEFO result modal state
 const showTakeResultModal = ref(false);
@@ -84,8 +89,8 @@ const showPhotoZoomModal = ref(false);
 const locationPhotos = ref<LocationPhotoOut[]>([]);
 const showLocationModal = ref(false);
 const showMoveLocationModal = ref(false);
-const moveLocationInput = ref("");
 const movingLocation = ref(false);
+const showMoreSheet = ref(false);
 
 const resolvedPhotoUrl = computed(() =>
   resolveMediaUrl(detail.value?.image_url),
@@ -102,7 +107,6 @@ const allLocationOptions = computed<string[]>(() => {
   const ordered: string[] = [];
   const candidates = [
     detail.value?.location,
-    ...PRESET_LOCATIONS,
     ...(medicineStore.dashboard?.locations || []),
     ...locationPhotos.value.map((p) => p.location_name),
   ];
@@ -114,6 +118,51 @@ const allLocationOptions = computed<string[]>(() => {
     }
   }
   return ordered;
+});
+
+const moveLocationPickerOptions = computed<PickerOptionItem[]>(() =>
+  allLocationOptions.value.map((loc) => ({
+    value: loc,
+    label: loc,
+    badge: hasPhotoForLocation(loc) ? "实景图" : undefined,
+  })),
+);
+
+const nearestExpirySummary = computed<{
+  main: string;
+  sub: string;
+  tone: "safe" | "warn" | "danger" | "muted";
+}>(() => {
+  const batches = detail.value?.batches || [];
+  const active = batches.find((b) => b.qty > 0 && b.status !== "EXPIRED");
+  if (active) {
+    const days = active.remaining_days;
+    if (days <= 0) {
+      return {
+        main: days === 0 ? "今日到期" : "已过期",
+        sub: active.effective_expire_date,
+        tone: "danger",
+      };
+    }
+    return {
+      main: `剩 ${days} 天`,
+      sub: active.effective_expire_date,
+      tone: days <= 30 ? "warn" : "safe",
+    };
+  }
+  const expiredWithQty = batches.find((b) => b.qty > 0);
+  if (expiredWithQty) {
+    return {
+      main: "已过期",
+      sub: expiredWithQty.effective_expire_date,
+      tone: "danger",
+    };
+  }
+  return {
+    main: "暂无库存",
+    sub: "可补录批次",
+    tone: "muted",
+  };
 });
 
 const nextFefoBatchId = computed(() => {
@@ -139,6 +188,12 @@ const selectedPatientProfile = computed<HealthProfileOut | null>(() => {
     healthProfiles.value.find((item) => item.id === selectedPatientId.value) ||
     null
   );
+});
+
+const takePatientDisplayText = computed<string>(() => {
+  const p = selectedPatientProfile.value;
+  if (!p) return "全家通用 · 点击指定本次用药人";
+  return `${p.name}（${p.relation} · ${p.age_group}）`;
 });
 
 const patientSafetyTip = computed<string>(() => {
@@ -195,7 +250,6 @@ async function refreshLocationPhotos(): Promise<void> {
 
 function openMoveLocationModal(): void {
   if (!detail.value) return;
-  moveLocationInput.value = detail.value.location || "";
   if (!medicineStore.dashboard) {
     medicineStore.fetchDashboard().catch(() => undefined);
   }
@@ -206,9 +260,9 @@ function hasPhotoForLocation(loc: string): boolean {
   return locationPhotos.value.some((p) => p.location_name === loc);
 }
 
-async function submitMoveLocation(targetLoc?: string): Promise<void> {
+async function submitMoveLocation(targetLoc: string): Promise<void> {
   if (!detail.value || movingLocation.value) return;
-  const nextLoc = (typeof targetLoc === "string" ? targetLoc : moveLocationInput.value).trim();
+  const nextLoc = (targetLoc || "").trim();
   if (!nextLoc) {
     uni.showToast({ title: "请输入或选择存放位置", icon: "none" });
     return;
@@ -233,6 +287,26 @@ async function submitMoveLocation(targetLoc?: string): Promise<void> {
   } finally {
     movingLocation.value = false;
   }
+}
+
+function goEditFromMore(): void {
+  showMoreSheet.value = false;
+  goEditMedicine();
+}
+
+function openMoveFromMore(): void {
+  showMoreSheet.value = false;
+  openMoveLocationModal();
+}
+
+function clearPhotoFromMore(): void {
+  showMoreSheet.value = false;
+  handleClearPhoto();
+}
+
+function deleteFromMore(): void {
+  showMoreSheet.value = false;
+  confirmDeleteMedicine();
 }
 
 async function loadDetail(): Promise<void> {
@@ -303,6 +377,11 @@ function onOpenedDateChange(e: { detail: { value: string } }): void {
 
 function selectShelfPreset(days: number): void {
   openForm.openShelfDays = String(days);
+}
+
+function adjustOpenShelfDays(delta: number): void {
+  const current = Math.floor(Number(openForm.openShelfDays) || 0);
+  openForm.openShelfDays = String(Math.max(1, current + delta));
 }
 
 async function submitOpenBatch(): Promise<void> {
@@ -499,140 +578,185 @@ function confirmDeleteMedicine(): void {
     </view>
 
     <template v-else-if="detail">
-      <!-- 主档案卡片 -->
-      <view class="card profile-card xs-fade-up">
-        <view class="profile-top">
-          <view class="title-with-icon">
+      <!-- 深青质感主档案顶卡 -->
+      <view class="detail-hero xs-fade-up" data-testid="detail-hero-card">
+        <view class="hero-top">
+          <view class="hero-avatar-frame">
             <MedicineAvatar
               :image-url="detail.image_url"
               :category="detail.category"
               :pin-count="detail.photo_annotations?.length || 0"
-              size="md"
+              size="lg"
               :clickable="Boolean(resolvedPhotoUrl)"
               @click="resolvedPhotoUrl && (showPhotoZoomModal = true)"
             />
-            <text class="med-title">{{ detail.name }}</text>
           </view>
-          <StatusBadge :status="detail.status" />
+
+          <view class="hero-title-col">
+            <view class="hero-name-row">
+              <text class="hero-med-name">{{ detail.name }}</text>
+              <view
+                class="hero-more-btn xs-pressable"
+                data-testid="detail-more-btn"
+                @click="showMoreSheet = true"
+              >
+                <text class="hero-more-dots">⋯</text>
+              </view>
+            </view>
+
+            <view class="hero-tag-row">
+              <text class="hero-tag">{{ detail.category }}</text>
+              <text class="hero-tag">{{ detail.target_group }}</text>
+              <StatusBadge :status="detail.status" />
+              <text v-if="detail.is_low_stock" class="hero-low-stock-pill">
+                需补货
+              </text>
+            </view>
+          </view>
         </view>
 
-        <view class="tag-row">
-          <text class="meta-tag">{{ detail.category }}</text>
-          <text
-            class="meta-tag loc-tag-clickable xs-pressable"
+        <!-- 3 格核心数据指标 -->
+        <view class="hero-metrics">
+          <view class="hero-metric-cell">
+            <text class="hero-metric-label">可用余量</text>
+            <text class="hero-metric-val">
+              {{ formatQty(detail.available_qty) }}
+              <text class="hero-metric-unit">{{ detail.unit || "" }}</text>
+            </text>
+          </view>
+
+          <view class="hero-metric-cell">
+            <text class="hero-metric-label">最早效期</text>
+            <text
+              class="hero-metric-val"
+              :class="`tone-${nearestExpirySummary.tone}`"
+            >
+              {{ nearestExpirySummary.main }}
+            </text>
+            <text class="hero-metric-sub">{{ nearestExpirySummary.sub }}</text>
+          </view>
+
+          <view class="hero-metric-cell">
+            <text class="hero-metric-label">补货提醒线</text>
+            <text class="hero-metric-val">
+              {{ detail.min_stock }}
+              <text class="hero-metric-unit">{{ detail.unit || "" }}</text>
+            </text>
+          </view>
+        </view>
+
+        <!-- 存放位置实景快捷条 -->
+        <view class="hero-loc-bar">
+          <view
+            class="hero-loc-scene xs-pressable"
+            data-testid="detail-location-scene-btn"
             @click="showLocationModal = true"
           >
-            📍 {{ detail.location }} · {{ currentLocationPhoto ? "看收纳实景" : "配实景图" }}
-          </text>
-          <text
-            class="meta-tag loc-move-clickable xs-pressable"
+            <text class="hero-loc-pin">📍 {{ detail.location }}</text>
+            <text class="hero-loc-hint">
+              {{ currentLocationPhoto ? "查看实景图 ›" : "拍实景图 ›" }}
+            </text>
+          </view>
+          <view
+            class="hero-loc-move xs-pressable"
             data-testid="quick-move-location-btn"
             @click="openMoveLocationModal"
           >
-            ⇄ 换位置
-          </text>
-          <text class="meta-tag">{{ detail.target_group }}</text>
-          <text v-if="detail.is_low_stock" class="low-stock-tag">
-            低于预警阈值
-          </text>
-        </view>
-
-        <view v-if="detail.barcode || detail.approval_number" class="code-box">
-          <text v-if="detail.barcode" class="code-line">
-            69条码：{{ detail.barcode }}
-          </text>
-          <text v-if="detail.approval_number" class="code-line">
-            批准文号：{{ detail.approval_number }}
-          </text>
-        </view>
-
-        <view class="stock-summary-row">
-          <view class="stock-cell">
-            <text class="cell-label">未过期可用余量</text>
-            <text class="cell-value">
-              {{ formatQty(detail.available_qty) }} {{ detail.unit || "" }}
-            </text>
-          </view>
-          <view class="stock-cell">
-            <text class="cell-label">补货提醒线</text>
-            <text class="cell-value">
-              {{ detail.min_stock }} {{ detail.unit || "" }}
-            </text>
+            <text class="hero-loc-move-text">⇄ 换位置</text>
           </view>
         </view>
 
-        <view class="primary-actions">
-          <button
-            class="btn-primary take-btn xs-pressable"
-            :disabled="detail.available_qty <= 0"
-            @click="openTakeModal"
-          >
-            用药登记
-          </button>
-          <button class="btn-outline batch-btn xs-pressable" @click="goAddBatch">
-            + 补录批次
-          </button>
-        </view>
-
-        <view class="secondary-actions">
-          <text class="text-action" @click="goEditMedicine">编辑药品档案</text>
-          <text class="action-sep">|</text>
-          <text class="text-action text-danger" @click="confirmDeleteMedicine">
-            删除药品
+        <view v-if="detail.barcode || detail.approval_number" class="hero-code-strip">
+          <text v-if="detail.barcode" class="hero-code-item">
+            69条码 {{ detail.barcode }}
           </text>
-        </view>
-
-        <view class="ai-quick-row">
-          <view class="ai-quick-btn xs-pressable" @click="goAiSafety">
-            <text class="ai-quick-text">AI 用药安全核查</text>
-          </view>
-          <view class="ai-quick-btn xs-pressable" @click="goAiLeaflet">
-            <text class="ai-quick-text">拍说明书提炼</text>
-          </view>
+          <text v-if="detail.approval_number" class="hero-code-item">
+            {{ detail.approval_number }}
+          </text>
         </view>
       </view>
 
-      <!-- 实物对照与图上标记卡片 -->
-      <view class="card photo-card xs-fade-up">
-        <view class="photo-head">
-          <text class="photo-card-title">实物对照与图上标记</text>
-          <view v-if="resolvedPhotoUrl" class="photo-ops-bar">
-            <template v-if="editingPins">
-              <text class="photo-op-save" @click="savePins">
-                {{ savingPhoto ? "保存中..." : "保存标记" }}
-              </text>
-              <text class="photo-op-link" @click="cancelEditPins">取消</text>
-            </template>
-            <template v-else>
-              <text class="photo-op-save" @click="startEditPins">📌 编辑标记</text>
-              <text class="photo-op-link" @click="handleUploadOrReplacePhoto">
-                更换照片
-              </text>
-              <text class="photo-op-danger" @click="handleClearPhoto">移除</text>
-            </template>
+      <!-- 2 格 AI 智能辅助入口条 -->
+      <view class="ai-tools-row xs-fade-up">
+        <view
+          class="card ai-tool-card xs-pressable"
+          data-testid="detail-ai-safety-btn"
+          @click="goAiSafety"
+        >
+          <view class="ai-tool-head">
+            <text class="ai-tool-badge">AI 安全</text>
+            <text class="ai-tool-arrow">›</text>
           </view>
+          <text class="ai-tool-title">用药安全核查</text>
+          <text class="ai-tool-sub">查成分冲突与家人禁忌</text>
         </view>
 
-        <MedicinePhotoAnnotator
-          v-if="resolvedPhotoUrl"
-          :image-url="resolvedPhotoUrl"
-          :annotations="editingPins ? draftPins : detail.photo_annotations || []"
-          :editable="editingPins"
-          @update:annotations="draftPins = $event"
-          @zoom="showPhotoZoomModal = true"
-        />
+        <view
+          class="card ai-tool-card xs-pressable"
+          data-testid="detail-ai-leaflet-btn"
+          @click="goAiLeaflet"
+        >
+          <view class="ai-tool-head">
+            <text class="ai-tool-badge ai-tool-badge-alt">说明书</text>
+            <text class="ai-tool-arrow">›</text>
+          </view>
+          <text class="ai-tool-title">拍说明书提炼</text>
+          <text class="ai-tool-sub">生成大白话要点与注意</text>
+        </view>
+      </view>
+
+      <!-- 轻量化实物对照与图上标记 -->
+      <view class="card photo-card xs-fade-up">
+        <template v-if="resolvedPhotoUrl">
+          <view class="photo-head">
+            <view class="photo-title-group">
+              <text class="photo-card-title">实物对照</text>
+              <text
+                v-if="(detail.photo_annotations || []).length > 0"
+                class="photo-pin-count"
+              >
+                📌 {{ detail.photo_annotations?.length }} 处标记
+              </text>
+            </view>
+            <view class="photo-ops-bar">
+              <template v-if="editingPins">
+                <text class="photo-op-save" @click="savePins">
+                  {{ savingPhoto ? "保存中..." : "保存标记" }}
+                </text>
+                <text class="photo-op-link" @click="cancelEditPins">取消</text>
+              </template>
+              <template v-else>
+                <text class="photo-op-save" @click="startEditPins">📌 标记</text>
+                <text class="photo-op-link" @click="handleUploadOrReplacePhoto">
+                  更换
+                </text>
+              </template>
+            </view>
+          </view>
+
+          <MedicinePhotoAnnotator
+            :image-url="resolvedPhotoUrl"
+            :annotations="editingPins ? draftPins : detail.photo_annotations || []"
+            :editable="editingPins"
+            @update:annotations="draftPins = $event"
+            @zoom="showPhotoZoomModal = true"
+          />
+        </template>
 
         <view
           v-else
-          class="photo-upload-empty xs-pressable"
+          class="photo-empty-strip xs-pressable"
           @click="handleUploadOrReplacePhoto"
         >
-          <text class="photo-upload-empty-title">
-            {{ savingPhoto ? "正在上传实物照片..." : "📷 拍一张药品实物照" }}
-          </text>
-          <text class="photo-upload-empty-sub">
-            可把药盒手写标记拍进去，也支持图上加标注，取药防拿错
-          </text>
+          <view class="photo-empty-left">
+            <text class="photo-empty-title">
+              {{ savingPhoto ? "正在上传实物照片..." : "📷 拍一张药品实物照" }}
+            </text>
+            <text class="photo-empty-sub">
+              支持图上打手写重点标记，取药对照防拿错
+            </text>
+          </view>
+          <text class="photo-empty-action">去拍摄 ›</text>
         </view>
       </view>
 
@@ -673,7 +797,7 @@ function confirmDeleteMedicine(): void {
       </view>
 
       <view v-if="detail.batches.length === 0" class="card empty-batches">
-        <text class="empty-batches-text">暂无批次记录，点击上方「+ 补录批次」入库</text>
+        <text class="empty-batches-text">暂无批次记录，点击底部「+ 补录批次」入库</text>
       </view>
 
       <BatchCard
@@ -689,17 +813,91 @@ function confirmDeleteMedicine(): void {
       <MedicalDisclaimer variant="compact" />
     </template>
 
+    <!-- 吸底固定主操作栏 -->
+    <view v-if="detail" class="sticky-detail-bar" data-testid="sticky-detail-bar">
+      <button
+        class="btn-outline sticky-batch-btn xs-pressable"
+        data-testid="detail-add-batch-btn"
+        @click="goAddBatch"
+      >
+        + 补录批次
+      </button>
+      <button
+        class="btn-primary sticky-take-btn xs-pressable"
+        :disabled="detail.available_qty <= 0"
+        data-testid="detail-take-btn"
+        @click="openTakeModal"
+      >
+        {{ detail.available_qty > 0 ? "用药登记 (FEFO)" : "暂无可用库存" }}
+      </button>
+    </view>
+
+    <!-- 更多操作底部动作表 -->
+    <view
+      v-if="showMoreSheet && detail"
+      class="sheet-mask xs-mask-in"
+      @click="showMoreSheet = false"
+    >
+      <view class="more-sheet xs-pop-in" @click.stop>
+        <view class="more-sheet-head">
+          <text class="more-sheet-title">{{ detail.name }}</text>
+          <text class="more-sheet-sub">药品档案管理操作</text>
+        </view>
+
+        <view
+          class="more-sheet-item xs-pressable"
+          data-testid="more-edit-btn"
+          @click="goEditFromMore"
+        >
+          <text class="more-item-title">编辑药品档案</text>
+          <text class="more-item-hint">修改药名、分类、人群或提醒线 ›</text>
+        </view>
+
+        <view
+          class="more-sheet-item xs-pressable"
+          data-testid="more-move-location-btn"
+          @click="openMoveFromMore"
+        >
+          <text class="more-item-title">调整存放位置</text>
+          <text class="more-item-hint">当前：{{ detail.location }} ›</text>
+        </view>
+
+        <view
+          v-if="resolvedPhotoUrl"
+          class="more-sheet-item xs-pressable"
+          data-testid="more-clear-photo-btn"
+          @click="clearPhotoFromMore"
+        >
+          <text class="more-item-title text-warn">移除实物对照照片</text>
+          <text class="more-item-hint">同时清除照片上的标记</text>
+        </view>
+
+        <view
+          class="more-sheet-item xs-pressable"
+          data-testid="more-delete-btn"
+          @click="deleteFromMore"
+        >
+          <text class="more-item-title text-danger">删除药品档案</text>
+          <text class="more-item-hint">删除药品及所有批次（保留流水）</text>
+        </view>
+
+        <button class="btn-outline more-sheet-cancel" @click="showMoreSheet = false">
+          取消
+        </button>
+      </view>
+    </view>
+
     <!-- FEFO 取用弹窗 -->
     <view v-if="showTakeModal && detail" class="modal-mask xs-mask-in" @click="showTakeModal = false">
       <view class="modal-card xs-pop-in" @click.stop>
-        <text class="modal-title">用药登记（自动优先拿快过期的一盒）</text>
+        <text class="modal-title">用药登记（FEFO 优先消耗快到期）</text>
         <text class="modal-desc">
-          {{ detail.name }} · 当前未过期可用余量：{{ formatQty(detail.available_qty) }} {{ detail.unit || "" }}
+          {{ detail.name }} · 可用余量：{{ formatQty(detail.available_qty) }} {{ detail.unit || "" }}
         </text>
 
         <view v-if="resolvedPhotoUrl" class="take-photo-ref">
           <text class="take-photo-tip">
-            取药前请对照实物药盒与标记，确认无误后再服用：
+            取药前请核对实物药盒与重点标记，防止拿错：
           </text>
           <MedicinePhotoAnnotator
             :image-url="resolvedPhotoUrl"
@@ -724,24 +922,19 @@ function confirmDeleteMedicine(): void {
         </view>
 
         <view v-if="healthProfiles.length > 0" class="field-group">
-          <text class="field-label">本次用药人（选填 · 关联健康档案安全提示）</text>
-          <view class="preset-row" style="margin-top: 2px">
+          <text class="field-label">本次用药人（选填 · 联动成员禁忌提示）</text>
+          <view
+            class="patient-picker-trigger xs-pressable"
+            data-testid="take-patient-picker-btn"
+            @click="showPatientPicker = true"
+          >
             <text
-              class="preset-chip"
-              :class="{ 'is-active': selectedPatientId === null }"
-              @click="selectedPatientId = null"
+              class="patient-picker-val"
+              :class="{ 'is-empty': selectedPatientId === null }"
             >
-              不指定
+              {{ takePatientDisplayText }}
             </text>
-            <text
-              v-for="hp in healthProfiles"
-              :key="hp.id"
-              class="preset-chip"
-              :class="{ 'is-active': selectedPatientId === hp.id }"
-              @click="selectedPatientId = hp.id"
-            >
-              {{ hp.name }}
-            </text>
+            <text class="patient-picker-arrow">选择 ›</text>
           </view>
           <view v-if="patientSafetyTip" class="patient-alert-box">
             <text class="patient-alert-text">⚠ 注意：{{ patientSafetyTip }}</text>
@@ -839,12 +1032,18 @@ function confirmDeleteMedicine(): void {
 
         <view class="field-group">
           <text class="field-label">开封后有效天数</text>
-          <input
-            v-model="openForm.openShelfDays"
-            class="modal-input"
-            type="number"
-            placeholder="例如：28"
-          />
+          <view class="stepper-row">
+            <button class="step-btn" @click="adjustOpenShelfDays(-7)">-7</button>
+            <button class="step-btn" @click="adjustOpenShelfDays(-1)">-</button>
+            <input
+              v-model="openForm.openShelfDays"
+              class="step-input"
+              type="number"
+              placeholder="28"
+            />
+            <button class="step-btn" @click="adjustOpenShelfDays(1)">+</button>
+            <button class="step-btn" @click="adjustOpenShelfDays(7)">+7</button>
+          </view>
           <view class="preset-row">
             <text
               v-for="preset in OPEN_SHELF_PRESETS"
@@ -961,65 +1160,27 @@ function confirmDeleteMedicine(): void {
       @move-location="submitMoveLocation"
     />
 
-    <!-- 快速调整存放位置弹窗 -->
-    <view
-      v-if="showMoveLocationModal && detail"
-      class="modal-mask xs-mask-in"
-      @click="!movingLocation && (showMoveLocationModal = false)"
-    >
-      <view class="modal-card xs-pop-in" @click.stop>
-        <text class="modal-title">调整药品存放位置</text>
-        <text class="modal-desc">
-          当前「{{ detail.name }}」存放在：{{ detail.location }}
-        </text>
+    <OptionPickerModal
+      v-if="detail"
+      v-model:visible="showMoveLocationModal"
+      :model-value="detail.location"
+      title="调整药品存放位置"
+      subtitle="选择本家庭已有分区，或在下方输入新位置名称"
+      layout="list"
+      :options="moveLocationPickerOptions"
+      empty-text="暂无其他已建位置，可在下方输入新存放位置"
+      custom-placeholder="输入新的存放位置（如：玄关右侧抽屉）"
+      :custom-hint-text="`参考写法：${LOCATION_HINT_EXAMPLES.join('、')}`"
+      @update:model-value="submitMoveLocation"
+    />
 
-        <view class="field-group">
-          <text class="field-label">快捷选择家庭药箱分区</text>
-          <view class="move-chip-wrap">
-            <view
-              v-for="loc in allLocationOptions"
-              :key="loc"
-              class="move-loc-chip xs-pressable"
-              :class="{ 'is-active': moveLocationInput.trim() === loc }"
-              :data-move-loc="loc"
-              @click="moveLocationInput = loc"
-            >
-              <text class="move-loc-text">{{ loc }}</text>
-              <text v-if="hasPhotoForLocation(loc)" class="move-loc-has">图</text>
-            </view>
-          </view>
-        </view>
-
-        <view class="field-group">
-          <text class="field-label">或输入自定义位置</text>
-          <input
-            v-model="moveLocationInput"
-            class="modal-input"
-            type="text"
-            maxlength="50"
-            placeholder="如：玄关右侧抽屉"
-          />
-        </view>
-
-        <view class="modal-footer">
-          <button
-            class="btn-outline modal-btn"
-            :disabled="movingLocation"
-            @click="showMoveLocationModal = false"
-          >
-            取消
-          </button>
-          <button
-            class="btn-primary modal-btn xs-pressable"
-            :disabled="movingLocation"
-            data-testid="confirm-move-location-btn"
-            @click="submitMoveLocation()"
-          >
-            {{ movingLocation ? "保存中..." : "确认移动位置" }}
-          </button>
-        </view>
-      </view>
-    </view>
+    <PatientPickerModal
+      v-model:visible="showPatientPicker"
+      v-model="selectedPatientId"
+      :profiles="healthProfiles"
+      title="选择本次用药人"
+      subtitle="关联成员健康档案，自动检查药物过敏与人群禁忌"
+    />
   </view>
 </template>
 
@@ -1027,7 +1188,7 @@ function confirmDeleteMedicine(): void {
 .detail-page {
   min-height: 100vh;
   background-color: var(--bg-page);
-  padding: 14px 14px 32px;
+  padding: 14px 14px 104px;
 }
 
 .loading-box {
@@ -1040,216 +1201,269 @@ function confirmDeleteMedicine(): void {
   color: var(--text-muted);
 }
 
-.profile-card {
-  margin-bottom: 16px;
+/* 深青质感顶部档案卡 */
+.detail-hero {
+  background: linear-gradient(145deg, #0D5E57 0%, #0A4641 55%, #083834 100%);
+  border-radius: 16px;
+  padding: 16px;
+  margin-bottom: 12px;
+  box-shadow: 0 8px 24px rgba(10, 70, 65, 0.22);
+  color: #FFFFFF;
 }
 
-.profile-top {
+.hero-top {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 14px;
 }
 
-.title-with-icon {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.hero-avatar-frame {
+  padding: 2px;
+  border-radius: 14px;
+  background-color: rgba(255, 255, 255, 0.22);
+  flex-shrink: 0;
+}
+
+.hero-title-col {
   flex: 1;
   min-width: 0;
 }
 
-.med-title {
+.hero-name-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.hero-med-name {
   font-size: 19px;
-  font-weight: 700;
-  color: var(--text-main);
+  font-weight: 800;
+  color: #FFFFFF;
+  line-height: 1.3;
   flex: 1;
+  min-width: 0;
 }
 
-.tag-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-
-.meta-tag {
-  font-size: 12px;
-  color: var(--text-secondary);
-  background-color: #EEF3F1;
-  padding: 3px 9px;
-  border-radius: 6px;
-}
-
-.low-stock-tag {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--status-warning);
-  background-color: var(--status-warning-bg);
-  padding: 3px 9px;
-  border-radius: 6px;
-}
-
-.code-box {
-  background-color: #F7FAF9;
-  border: 1px solid #E2EBE7;
-  border-radius: 8px;
-  padding: 8px 10px;
-  margin-bottom: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.code-line {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.stock-summary-row {
-  display: flex;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.stock-cell {
-  flex: 1;
-  background-color: #F6F8F7;
-  border-radius: 10px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.cell-label {
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.cell-value {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--color-primary-dark);
-}
-
-.primary-actions {
-  display: flex;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.take-btn,
-.batch-btn {
-  flex: 1;
-}
-
-.secondary-actions {
+.hero-more-btn {
+  width: 32px;
+  height: 30px;
+  border-radius: 9px;
+  background-color: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  padding-top: 10px;
-  border-top: 1px solid #E9EFEC;
-}
-
-.text-action {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-primary-dark);
-  padding: 2px 6px;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
-.text-danger {
-  color: var(--status-urgent);
-}
-
-.loc-tag-clickable {
-  background-color: #EDF7F5;
-  color: var(--color-primary-dark);
-  border: 1px solid #B7DCD4;
+.hero-more-dots {
+  font-size: 18px;
   font-weight: 700;
-  cursor: pointer;
+  color: #FFFFFF;
+  line-height: 1;
 }
 
-.loc-move-clickable {
-  background-color: #FFF7ED;
-  color: #B45309;
-  border: 1px solid #FDE68A;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.move-chip-wrap {
+.hero-tag-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
 }
 
-.move-loc-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 5px 10px;
+.hero-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: #E6F7F4;
+  background-color: rgba(255, 255, 255, 0.14);
+  padding: 2px 8px;
   border-radius: 999px;
-  background-color: #F4F7F6;
-  border: 1px solid #DDE7E4;
+}
+
+.hero-low-stock-pill {
+  font-size: 11px;
+  font-weight: 700;
+  color: #FEF3C7;
+  background-color: rgba(217, 119, 6, 0.55);
+  border: 1px solid rgba(252, 211, 77, 0.45);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.hero-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.hero-metric-cell {
+  background-color: rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 11px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hero-metric-label {
+  font-size: 10px;
+  color: rgba(230, 247, 244, 0.78);
+}
+
+.hero-metric-val {
+  font-size: 16px;
+  font-weight: 800;
+  color: #FFFFFF;
+  line-height: 1.25;
+}
+
+.hero-metric-val.tone-warn {
+  color: #FDE68A;
+}
+
+.hero-metric-val.tone-danger {
+  color: #FCA5A5;
+}
+
+.hero-metric-val.tone-muted {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.hero-metric-unit {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(230, 247, 244, 0.85);
+}
+
+.hero-metric-sub {
+  font-size: 10px;
+  color: rgba(230, 247, 244, 0.74);
+}
+
+.hero-loc-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background-color: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 11px;
+  padding: 8px 10px;
+}
+
+.hero-loc-scene {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   cursor: pointer;
 }
 
-.move-loc-chip.is-active {
-  background-color: var(--color-primary);
-  border-color: var(--color-primary);
+.hero-loc-pin {
+  font-size: 13px;
+  font-weight: 700;
+  color: #FFFFFF;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.move-loc-text {
-  font-size: 12px;
+.hero-loc-hint {
+  font-size: 11px;
   font-weight: 600;
-  color: var(--text-main);
+  color: #A7F3D0;
+  flex-shrink: 0;
 }
 
-.move-loc-chip.is-active .move-loc-text {
-  color: #FFFFFF;
+.hero-loc-move {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.94);
+  flex-shrink: 0;
+  cursor: pointer;
 }
 
-.move-loc-has {
-  font-size: 10px;
+.hero-loc-move-text {
+  font-size: 11px;
   font-weight: 800;
-  color: #FFFFFF;
-  background-color: #0D7A6F;
-  padding: 1px 5px;
+  color: #0A4641;
+}
+
+.hero-code-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.hero-code-item {
+  font-size: 11px;
+  color: rgba(230, 247, 244, 0.8);
+}
+
+/* 2 格 AI 智能辅助入口 */
+.ai-tools-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ai-tool-card {
+  margin-bottom: 0;
+  padding: 12px;
+  border: 1px solid #CFE3DD;
+  background: linear-gradient(180deg, #FFFFFF 0%, #F5FBF9 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.ai-tool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 2px;
+}
+
+.ai-tool-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: #0F766E;
+  background-color: #DDF3EE;
+  padding: 2px 7px;
   border-radius: 999px;
 }
 
-.move-loc-chip.is-active .move-loc-has {
-  background-color: rgba(255, 255, 255, 0.28);
+.ai-tool-badge-alt {
+  color: #1D4ED8;
+  background-color: #E0EEFF;
 }
 
-.action-sep {
-  color: var(--border-line);
+.ai-tool-arrow {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-primary);
 }
 
-.ai-quick-row {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
+.ai-tool-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
 }
 
-.ai-quick-btn {
-  flex: 1;
-  text-align: center;
-  background-color: #F0FAF7;
-  border: 1px solid #C6E2DA;
-  border-radius: 10px;
-  padding: 8px 6px;
-}
-
-.ai-quick-text {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--color-primary-dark);
+.ai-tool-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .leaflet-card {
@@ -1361,11 +1575,133 @@ function confirmDeleteMedicine(): void {
   color: var(--text-muted);
 }
 
+/* 吸底固定主操作栏 */
+.sticky-detail-bar {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+  background-color: #FFFFFF;
+  border-top: 1px solid var(--border-line);
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 -4px 16px rgba(17, 24, 22, 0.08);
+}
+
+/* #ifdef H5 */
+.sticky-detail-bar {
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 520px;
+}
+/* #endif */
+
+.sticky-batch-btn {
+  flex: 1;
+  height: 42px;
+  line-height: 40px;
+  font-size: 14px;
+}
+
+.sticky-take-btn {
+  flex: 1.35;
+  height: 42px;
+  line-height: 42px;
+  font-size: 14px;
+}
+
+/* 更多操作底部抽屉 */
+.sheet-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background-color: rgba(17, 24, 22, 0.56);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.more-sheet {
+  width: 100%;
+  max-width: 540px;
+  margin: 0 auto;
+  background-color: #FFFFFF;
+  border-radius: 18px 18px 0 0;
+  padding: 16px 16px calc(18px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  box-shadow: 0 -8px 28px rgba(17, 24, 22, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.more-sheet-head {
+  padding-bottom: 8px;
+  border-bottom: 1px solid #E8F0ED;
+}
+
+.more-sheet-title {
+  display: block;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.more-sheet-sub {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.more-sheet-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 12px;
+  border-radius: 11px;
+  background-color: #F7FAF9;
+  border: 1px solid #E1ECE8;
+  cursor: pointer;
+}
+
+.more-item-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.more-item-title.text-warn {
+  color: #B45309;
+}
+
+.more-item-title.text-danger {
+  color: var(--status-urgent);
+}
+
+.more-item-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.more-sheet-cancel {
+  margin-top: 4px;
+  height: 42px;
+  line-height: 40px;
+  font-size: 14px;
+}
+
 .modal-mask {
   position: fixed;
   inset: 0;
-  z-index: 90;
-  background-color: rgba(17, 24, 22, 0.5);
+  z-index: 1000;
+  background-color: rgba(17, 24, 22, 0.52);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1381,6 +1717,42 @@ function confirmDeleteMedicine(): void {
   border-radius: 14px;
   padding: 18px;
   box-shadow: 0 12px 32px rgba(17, 24, 22, 0.18);
+}
+
+.patient-picker-trigger {
+  height: 42px;
+  background-color: #F7FAF9;
+  border: 1px solid #DCE7E3;
+  border-radius: 9px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.patient-picker-val {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.patient-picker-val.is-empty {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.patient-picker-arrow {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex-shrink: 0;
 }
 
 .patient-alert-box {
@@ -1428,24 +1800,27 @@ function confirmDeleteMedicine(): void {
 .stepper-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .step-btn {
   margin: 0;
-  width: 42px;
+  min-width: 38px;
+  width: 40px;
   height: 40px;
   line-height: 38px;
   background-color: #EEF3F1;
   color: var(--text-main);
-  font-size: 18px;
+  font-size: 15px;
   font-weight: 700;
   border-radius: 8px;
   padding: 0;
+  flex-shrink: 0;
 }
 
 .step-input {
   flex: 1;
+  min-width: 0;
   height: 40px;
   border: 1px solid var(--border-line);
   border-radius: 8px;
@@ -1602,33 +1977,9 @@ function confirmDeleteMedicine(): void {
   color: var(--text-secondary);
 }
 
-.is-care-mode .med-title,
-.is-care-mode .cell-value {
-  font-size: 22px;
-}
-
-.is-care-mode .cell-label,
-.is-care-mode .leaflet-label,
-.is-care-mode .section-sub {
-  font-size: 14px;
-}
-
-.is-care-mode .leaflet-val,
-.is-care-mode .text-action,
-.is-care-mode .ai-quick-text,
-.is-care-mode .modal-desc {
-  font-size: 15px;
-}
-
-.is-care-mode .take-btn,
-.is-care-mode .batch-btn {
-  height: 48px;
-  line-height: 46px;
-  font-size: 16px;
-}
-
+/* 轻量化实物对照卡片 */
 .photo-card {
-  margin-bottom: 14px;
+  margin-bottom: 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1642,10 +1993,25 @@ function confirmDeleteMedicine(): void {
   flex-wrap: wrap;
 }
 
+.photo-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .photo-card-title {
   font-size: 15px;
   font-weight: 700;
   color: var(--text-main);
+}
+
+.photo-pin-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  background-color: #E7F5F2;
+  padding: 2px 7px;
+  border-radius: 999px;
 }
 
 .photo-ops-bar {
@@ -1671,35 +2037,42 @@ function confirmDeleteMedicine(): void {
   cursor: pointer;
 }
 
-.photo-op-danger {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--status-urgent);
-  cursor: pointer;
-}
-
-.photo-upload-empty {
-  border: 1.5px dashed #8EC2B9;
-  border-radius: 12px;
-  background-color: #F4FAF8;
-  padding: 16px 12px;
+.photo-empty-strip {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 4px;
-  text-align: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 2px;
   cursor: pointer;
 }
 
-.photo-upload-empty-title {
+.photo-empty-left {
+  flex: 1;
+  min-width: 0;
+}
+
+.photo-empty-title {
+  display: block;
   font-size: 14px;
   font-weight: 700;
   color: var(--color-primary-dark);
 }
 
-.photo-upload-empty-sub {
+.photo-empty-sub {
+  display: block;
   font-size: 11px;
   color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.photo-empty-action {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary);
+  background-color: #EAF7F4;
+  padding: 5px 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
 
 .take-photo-ref {
@@ -1720,7 +2093,7 @@ function confirmDeleteMedicine(): void {
 }
 
 .zoom-modal-mask {
-  z-index: 120;
+  z-index: 1200;
 }
 
 .zoom-modal-card {
@@ -1741,5 +2114,32 @@ function confirmDeleteMedicine(): void {
   color: var(--color-primary);
   padding: 4px 8px;
   cursor: pointer;
+}
+
+/* 关怀大字模式 */
+.is-care-mode .hero-med-name,
+.is-care-mode .hero-metric-val {
+  font-size: 21px;
+}
+
+.is-care-mode .hero-metric-label,
+.is-care-mode .leaflet-label,
+.is-care-mode .section-sub,
+.is-care-mode .ai-tool-sub {
+  font-size: 13px;
+}
+
+.is-care-mode .leaflet-val,
+.is-care-mode .ai-tool-title,
+.is-care-mode .more-item-title,
+.is-care-mode .modal-desc {
+  font-size: 16px;
+}
+
+.is-care-mode .sticky-batch-btn,
+.is-care-mode .sticky-take-btn {
+  height: 48px;
+  line-height: 46px;
+  font-size: 16px;
 }
 </style>

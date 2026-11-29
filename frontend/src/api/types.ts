@@ -577,6 +577,72 @@ export interface AiCabinetReportResponse {
   generated_at: string;
 }
 
+export type AiAgentActionType =
+  | "add_medicine_or_batch"
+  | "take_medicine_fefo"
+  | "move_medicine_location"
+  | "mark_batch_opened";
+
+export interface AiAgentToolTrace {
+  tool_name: string;
+  label: string;
+  summary: string;
+  kind: "read" | "action" | "vision";
+}
+
+export interface AiAgentNavLink {
+  title: string;
+  subtitle: string;
+  url: string;
+  nav_type: "navigateTo" | "reLaunch";
+}
+
+export interface AiAgentPendingAction {
+  action_id: string;
+  action_type: AiAgentActionType;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  missing_fields: string[];
+  warnings: string[];
+  risk_level: "normal" | "caution" | "danger";
+}
+
+export interface AiAgentTurnRequest {
+  message?: string;
+  image_base64?: string | null;
+  images_base64?: string[] | null;
+  patient_profile_id?: number | null;
+  history?: AiChatMessage[];
+}
+
+export interface AiAgentTurnResponse {
+  answer: string;
+  tool_traces: AiAgentToolTrace[];
+  referenced_medicines: AiReferencedMedicine[];
+  pending_actions: AiAgentPendingAction[];
+  nav_links: AiAgentNavLink[];
+  safety_alerts: string[];
+  need_doctor: boolean;
+  mode: string;
+  disclaimer: string;
+}
+
+export interface AiAgentExecuteRequest {
+  action_type: AiAgentActionType;
+  payload: Record<string, unknown>;
+}
+
+export interface AiAgentExecuteResponse {
+  ok: boolean;
+  action_type: AiAgentActionType;
+  message: string;
+  medicine_id: number | null;
+  medicine_name: string | null;
+  batch_id: number | null;
+  detail_summary: string | null;
+}
+
 export interface MedicationPlanOut {
   id: number;
   family_id: number;

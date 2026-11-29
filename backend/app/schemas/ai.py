@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class AiChatMessage(BaseModel):
@@ -127,3 +127,123 @@ class AiCabinetReportResponse(BaseModel):
     mode: str
     disclaimer: str
     generated_at: str
+
+
+AiAgentActionType = Literal[
+    "add_medicine_or_batch",
+    "take_medicine_fefo",
+    "move_medicine_location",
+    "mark_batch_opened",
+]
+
+
+class AiAgentToolTrace(BaseModel):
+    """Transparent summary of a tool executed by the AI agent in this turn."""
+
+    tool_name: str
+    label: str
+    summary: str
+    kind: Literal["read", "action", "vision"] = "read"
+
+
+class AiAgentNavLink(BaseModel):
+    """Safe in-app navigation shortcut surfaced by the AI agent."""
+
+    title: str
+    subtitle: str
+    url: str
+    nav_type: Literal["navigateTo", "reLaunch"] = "navigateTo"
+
+
+class AiAgentPendingAction(BaseModel):
+    """Editable human-in-the-loop action card drafted by the AI agent."""
+
+    action_id: str
+    action_type: AiAgentActionType
+    title: str
+    summary: str
+    payload: dict[str, Any]
+    missing_fields: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    risk_level: Literal["normal", "caution", "danger"] = "normal"
+
+
+class AiAgentTurnRequest(BaseModel):
+    """Conversational turn sent to the live DeepSeek tool-calling cabinet agent."""
+
+    message: str = Field(default="", max_length=1000)
+    image_base64: str | None = None
+    images_base64: list[str] | None = Field(default=None, max_length=6)
+    patient_profile_id: int | None = Field(default=None, gt=0)
+    history: list[AiChatMessage] = Field(default_factory=list, max_length=10)
+
+    @field_validator("message", mode="before")
+    @classmethod
+    def strip_message(cls, value: str | None) -> str:
+        if isinstance(value, str):
+            return value.strip()
+        return ""
+
+    @field_validator("image_base64", mode="before")
+    @classmethod
+    def strip_image(cls, value: str | None) -> str | None:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+    @property
+    def resolved_images(self) -> list[str]:
+        items: list[str] = []
+        seen: set[str] = set()
+        if self.images_base64:
+            for raw in self.images_base64:
+                cleaned = (raw or "").strip()
+                if cleaned and cleaned not in seen:
+                    seen.add(cleaned)
+                    items.append(cleaned)
+        if self.image_base64:
+            cleaned = self.image_base64.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                items.append(cleaned)
+        return items[:6]
+
+    @model_validator(mode="after")
+    def require_message_or_image(self) -> "AiAgentTurnRequest":
+        if not self.message and not self.resolved_images:
+            raise ValueError("请输入指令或上传药盒照片")
+        return self
+
+
+class AiAgentTurnResponse(BaseModel):
+    """Agent turn result containing final answer, traces, references, and draft actions."""
+
+    answer: str
+    tool_traces: list[AiAgentToolTrace] = Field(default_factory=list)
+    referenced_medicines: list[AiReferencedMedicine] = Field(default_factory=list)
+    pending_actions: list[AiAgentPendingAction] = Field(default_factory=list)
+    nav_links: list[AiAgentNavLink] = Field(default_factory=list)
+    safety_alerts: list[str] = Field(default_factory=list)
+    need_doctor: bool = False
+    mode: str
+    disclaimer: str
+
+
+class AiAgentExecuteRequest(BaseModel):
+    """Confirmed action payload submitted by the user from an AgentActionCard."""
+
+    action_type: AiAgentActionType
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class AiAgentExecuteResponse(BaseModel):
+    """Outcome of executing a confirmed AI agent action card against the database."""
+
+    ok: bool = True
+    action_type: AiAgentActionType
+    message: str
+    medicine_id: int | None = None
+    medicine_name: str | None = None
+    batch_id: int | None = None
+    detail_summary: str | None = None

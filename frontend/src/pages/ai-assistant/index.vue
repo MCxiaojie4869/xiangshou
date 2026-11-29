@@ -1,29 +1,37 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { onLoad, onShow } from "@dcloudio/uni-app";
 import {
+  aiAgentTurnApi,
   aiCabinetReportApi,
-  aiChatApi,
   aiReadLeafletApi,
   aiSafetyCheckApi,
 } from "@/api/ai";
+import { listLocationPhotosApi } from "@/api/family";
 import { listHealthProfilesApi } from "@/api/healthProfile";
 import { listMedicinesApi } from "@/api/medicine";
 import { getTodayPlansApi } from "@/api/plans";
 import type {
+  AiAgentExecuteResponse,
+  AiAgentNavLink,
+  AiAgentPendingAction,
+  AiAgentToolTrace,
+  AiAgentTurnResponse,
   AiCabinetReportResponse,
-  AiChatResponse,
   AiReadLeafletResponse,
   AiReferencedMedicine,
   AiSafetyCheckResponse,
   HealthProfileOut,
+  LocationPhotoOut,
   MedicationPlanOut,
   MedicineListItem,
 } from "@/api/types";
+import AgentActionCard from "@/components/AgentActionCard.vue";
 import MedicalDisclaimer from "@/components/MedicalDisclaimer.vue";
 import MedicineAvatar from "@/components/MedicineAvatar.vue";
 import MedicinePickerModal from "@/components/MedicinePickerModal.vue";
 import PatientPickerModal from "@/components/PatientPickerModal.vue";
+import { useMedicineStore } from "@/stores/medicine";
 import { useUiStore } from "@/stores/ui";
 import { useUserStore } from "@/stores/user";
 import { formatQty } from "@/utils/format";
@@ -31,6 +39,7 @@ import { compressImageToBase64 } from "@/utils/image";
 import { goHomeFallback, shouldShowHomeFallback } from "@/utils/nav";
 
 const userStore = useUserStore();
+const medicineStore = useMedicineStore();
 const uiStore = useUiStore();
 
 type AiTab = "chat" | "safety" | "leaflet";
@@ -39,17 +48,23 @@ interface ChatBubble {
   id: number;
   role: "user" | "assistant";
   content: string;
+  imagesBase64?: string[];
+  toolTraces?: AiAgentToolTrace[];
   referencedMedicines?: AiReferencedMedicine[];
+  pendingActions?: AiAgentPendingAction[];
+  navLinks?: AiAgentNavLink[];
   safetyAlerts?: string[];
   needDoctor?: boolean;
   mode?: string;
 }
 
-const STARTER_QUESTIONS = [
-  "小孩发烧家里有哪些可用药？",
-  "成人感冒头痛吃哪个好？",
-  "拉肚子药箱里哪个先吃？",
-  "本周有哪些过期或临期药要处理？",
+const MAX_AGENT_PHOTOS = 6;
+
+const AGENT_STARTERS = [
+  { tag: "查库存", icon: "🔍", text: "家里有哪些退烧或感冒可用药？" },
+  { tag: "一句话录药", icon: "📦", text: "刚买了 1 盒连花清瘟，2027-10-01 到期，放客厅药箱" },
+  { tag: "效期巡检", icon: "⏰", text: "最近有哪些快过期或该补货的药？" },
+  { tag: "用药登记", icon: "💊", text: "刚刚给乐乐喝了 1 次美林" },
 ];
 
 const MOCK_LEAFLET_PRESETS = [
@@ -63,22 +78,35 @@ const showHomeFallback = ref(false);
 const activeTab = ref<AiTab>("chat");
 const profiles = ref<HealthProfileOut[]>([]);
 const medicines = ref<MedicineListItem[]>([]);
+const locationPhotos = ref<LocationPhotoOut[]>([]);
 const todayPlans = ref<MedicationPlanOut[]>([]);
 const selectedPatientId = ref<number | null>(null);
 const showPatientPicker = ref(false);
 
-// Tab 1: Chat RAG + Briefing Report
+// Tab 1: Gemini-style AI Agent Hub + Briefing Report
 const chatInput = ref("");
+const pendingImages = ref<string[]>([]);
+const expandedTraceIds = ref<Record<number, boolean>>({});
+const scrollTargetId = ref("");
 const asking = ref(false);
-const chatList = ref<ChatBubble[]>([
-  {
-    id: 1,
-    role: "assistant",
-    content:
-      "您好！我是箱守 AI 药箱助手。我会严格结合您家庭药箱当前「未过期在库库存」和「成员健康档案」回答问题，避免推荐家里没有或已过期的药。",
-  },
-]);
-let nextBubbleId = 2;
+const chatList = ref<ChatBubble[]>([]);
+let nextBubbleId = 1;
+
+const familyLocations = computed<string[]>(() => {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const loc of [
+    ...medicines.value.map((m) => m.location),
+    ...locationPhotos.value.map((p) => p.location_name),
+  ]) {
+    const clean = (loc || "").trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      ordered.push(clean);
+    }
+  }
+  return ordered;
+});
 
 const loadingReport = ref(false);
 const reportModalOpen = ref(false);
@@ -175,13 +203,15 @@ onShow(async () => {
   showHomeFallback.value = shouldShowHomeFallback();
   ready.value = true;
   try {
-    const [hpList, medList, plansRes] = await Promise.all([
+    const [hpList, medList, locPhotoList, plansRes] = await Promise.all([
       listHealthProfilesApi().catch(() => [] as HealthProfileOut[]),
       listMedicinesApi({}).catch(() => [] as MedicineListItem[]),
+      listLocationPhotosApi().catch(() => [] as LocationPhotoOut[]),
       getTodayPlansApi().catch(() => null),
     ]);
     profiles.value = hpList;
     medicines.value = medList;
+    locationPhotos.value = locPhotoList;
     todayPlans.value = plansRes?.plans || [];
   } catch {
     // handled cleanly
@@ -204,30 +234,156 @@ function markLeafletSavedInList(medId: number | null): void {
   }
 }
 
+function chooseAgentPhoto(): void {
+  if (asking.value) return;
+  const remaining = MAX_AGENT_PHOTOS - pendingImages.value.length;
+  if (remaining <= 0) {
+    uni.showToast({ title: `单次最多上传 ${MAX_AGENT_PHOTOS} 张图片`, icon: "none" });
+    return;
+  }
+  uni.chooseImage({
+    count: remaining,
+    sizeType: ["compressed", "original"],
+    sourceType: ["album", "camera"],
+    success: async (res) => {
+      const rawPaths = res.tempFilePaths;
+      const paths = (
+        Array.isArray(rawPaths) ? rawPaths : rawPaths ? [rawPaths] : []
+      ).slice(0, remaining);
+      if (paths.length === 0) return;
+      if (paths.length > 1) {
+        uni.showLoading({ title: `正在压缩 ${paths.length} 张图片...` });
+      }
+      try {
+        const compressedList = await Promise.all(
+          paths.map((p) => compressImageToBase64(p, 1080, 0.78)),
+        );
+        const existingSet = new Set(pendingImages.value);
+        for (const item of compressedList) {
+          if (item && !existingSet.has(item) && pendingImages.value.length < MAX_AGENT_PHOTOS) {
+            existingSet.add(item);
+            pendingImages.value.push(item);
+          }
+        }
+      } catch (err) {
+        uni.showToast({
+          title: err instanceof Error ? err.message : "图片处理失败",
+          icon: "none",
+        });
+      } finally {
+        if (paths.length > 1) {
+          try {
+            uni.hideLoading();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    },
+  });
+}
+
+function removePendingPhoto(idx: number): void {
+  pendingImages.value.splice(idx, 1);
+}
+
+function clearPendingPhotos(): void {
+  pendingImages.value = [];
+}
+
+function previewChatPhotos(urls: string[], currentIdx: number): void {
+  if (!urls || urls.length === 0) return;
+  uni.previewImage({
+    urls,
+    current: urls[currentIdx] || urls[0],
+  });
+}
+
+async function scrollToBottom(): Promise<void> {
+  scrollTargetId.value = "";
+  await nextTick();
+  scrollTargetId.value = "agent-scroll-bottom";
+}
+
+function startNewChat(): void {
+  if (asking.value) return;
+  chatList.value = [];
+  pendingImages.value = [];
+  expandedTraceIds.value = {};
+  scrollTargetId.value = "";
+}
+
+function openMicroDisclaimer(): void {
+  uni.showModal({
+    title: "医疗安全提示",
+    content:
+      "箱守 AI 管家仅用于家庭药箱整理、库存检索与健康科普参考，不构成临床医疗诊断、处方或用药建议。实际用药请以纸质说明书与执业医师/药师意见为准；如症状持续或加重，请立即就医。",
+    showCancel: false,
+    confirmText: "知道了",
+  });
+}
+
+function toggleTrace(bubbleId: number): void {
+  expandedTraceIds.value[bubbleId] = !expandedTraceIds.value[bubbleId];
+}
+
+function openNavLink(link: AiAgentNavLink): void {
+  if (link.nav_type === "reLaunch") {
+    uni.reLaunch({ url: link.url });
+  } else {
+    uni.navigateTo({ url: link.url });
+  }
+}
+
+async function handleActionExecuted(_res: AiAgentExecuteResponse): Promise<void> {
+  try {
+    const [medList, locPhotoList] = await Promise.all([
+      listMedicinesApi({}).catch(() => medicines.value),
+      listLocationPhotosApi().catch(() => locationPhotos.value),
+    ]);
+    medicines.value = medList;
+    locationPhotos.value = locPhotoList;
+    medicineStore.fetchDashboard().catch(() => undefined);
+    medicineStore.fetchMedicines().catch(() => undefined);
+  } catch {
+    // non-blocking
+  }
+}
+
 async function sendQuestion(presetText?: string): Promise<void> {
   const q = (presetText ?? chatInput.value).trim();
-  if (!q) {
-    uni.showToast({ title: "请输入您的用药或药箱问题", icon: "none" });
+  const imgs = presetText ? [] : [...pendingImages.value];
+  if (!q && imgs.length === 0) {
+    uni.showToast({ title: "请输入指令或上传药盒照片", icon: "none" });
     return;
   }
   if (!presetText) {
     chatInput.value = "";
+    pendingImages.value = [];
   }
 
   chatList.value.push({
     id: nextBubbleId++,
     role: "user",
-    content: q,
+    content:
+      q ||
+      (imgs.length > 1
+        ? `请识别这 ${imgs.length} 张药盒照片并准备入库确认卡`
+        : "请识别这张药盒照片并准备入库确认卡"),
+    imagesBase64: imgs.length > 0 ? imgs : undefined,
   });
+  await scrollToBottom();
 
   const history = chatList.value
-    .slice(-5, -1)
+    .slice(-7, -1)
     .map((m) => ({ role: m.role, content: m.content }));
 
   asking.value = true;
+  await scrollToBottom();
   try {
-    const res: AiChatResponse = await aiChatApi({
-      question: q,
+    const res: AiAgentTurnResponse = await aiAgentTurnApi({
+      message: q,
+      images_base64: imgs.length > 0 ? imgs : undefined,
       patient_profile_id: selectedPatientId.value,
       history,
     });
@@ -235,19 +391,28 @@ async function sendQuestion(presetText?: string): Promise<void> {
       id: nextBubbleId++,
       role: "assistant",
       content: res.answer,
+      imagesBase64: imgs.length > 0 ? imgs : undefined,
+      toolTraces: res.tool_traces,
       referencedMedicines: res.referenced_medicines,
+      pendingActions: res.pending_actions,
+      navLinks: res.nav_links,
       safetyAlerts: res.safety_alerts,
       needDoctor: res.need_doctor,
       mode: res.mode,
     });
-  } catch {
+  } catch (err) {
+    const detail =
+      err instanceof Error && err.message
+        ? err.message
+        : "暂时未能连接到 AI 管家大模型，请检查网络或密钥配置后重试。";
     chatList.value.push({
       id: nextBubbleId++,
       role: "assistant",
-      content: "暂时未能连接到 AI 服务，请稍后重试或直接查看药箱列表。",
+      content: detail,
     });
   } finally {
     asking.value = false;
+    await scrollToBottom();
   }
 }
 
@@ -411,53 +576,105 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   <view
     v-if="ready"
     class="page-shell ai-page"
-    :class="{ 'is-care-mode': uiStore.careMode }"
+    :class="{
+      'is-care-mode': uiStore.careMode,
+      'is-agent-shell': activeTab === 'chat',
+    }"
   >
-    <view class="top-bar">
-      <text
-        v-if="showHomeFallback"
-        class="back-link"
-        @click="goHomeFallback()"
-      >
-        ⌂ 回首页
-      </text>
-      <text v-else class="top-caption">结合实时库存与健康档案</text>
-      <text class="top-tag">千问视觉 + DeepSeek 协同</text>
+    <template v-if="activeTab !== 'chat'">
+      <view class="top-bar">
+        <text
+          v-if="showHomeFallback"
+          class="back-link"
+          @click="goHomeFallback()"
+        >
+          ⌂ 回首页
+        </text>
+        <text v-else class="top-caption">结合实时库存与健康档案</text>
+        <text class="top-tag">千问视觉 + DeepSeek 协同</text>
+      </view>
+
+      <!-- 顶部精简可展开医疗免责声明横条 -->
+      <view style="margin-bottom: 10px">
+        <MedicalDisclaimer variant="banner" />
+      </view>
+    </template>
+
+    <!-- 顶部固定栏：三合一标签 + Agent 超精简上下文条 -->
+    <view class="ai-header-dock">
+      <view class="ai-tabs xs-fade-up">
+        <view
+          class="ai-tab"
+          :class="{ 'is-active': activeTab === 'chat' }"
+          @click="switchTab('chat')"
+        >
+          <text>AI 管家</text>
+        </view>
+        <view
+          class="ai-tab"
+          :class="{ 'is-active': activeTab === 'safety' }"
+          @click="switchTab('safety')"
+        >
+          <text>用药安全查</text>
+        </view>
+        <view
+          class="ai-tab"
+          :class="{ 'is-active': activeTab === 'leaflet' }"
+          @click="switchTab('leaflet')"
+        >
+          <text>拍读说明书</text>
+        </view>
+      </view>
+
+      <!-- Tab 1（AI 管家）：超精简单行上下文条，把最大纵向空间留给对话 -->
+      <view v-if="activeTab === 'chat'" class="agent-context-strip">
+        <view
+          v-if="profiles.length > 0"
+          class="context-patient-pill xs-pressable"
+          data-testid="patient-picker-trigger"
+          @click="showPatientPicker = true"
+        >
+          <text class="context-patient-name">
+            👤 {{ selectedPatient ? selectedPatient.name : "全家通用" }} ▾
+          </text>
+          <text
+            v-if="selectedPatient && selectedPatient.allergies.length > 0"
+            class="context-allergy-dot"
+          >
+            ⚠ {{ selectedPatient.allergies.join("、") }}
+          </text>
+        </view>
+        <text v-else class="context-brand-hint">✦ 千问视觉 + DeepSeek</text>
+
+        <view class="context-ops">
+          <text
+            class="context-chip-btn xs-pressable"
+            @click="openCabinetReport"
+          >
+            {{ loadingReport ? "生成中..." : "体检简报" }}
+          </text>
+          <text
+            v-if="chatList.length > 0"
+            class="context-chip-btn is-new xs-pressable"
+            data-testid="agent-new-chat-btn"
+            @click="startNewChat"
+          >
+            新对话
+          </text>
+          <text
+            v-if="showHomeFallback"
+            class="context-chip-btn xs-pressable"
+            @click="goHomeFallback()"
+          >
+            ⌂
+          </text>
+        </view>
+      </view>
     </view>
 
-    <!-- 顶部精简可展开医疗免责声明横条 -->
-    <view style="margin-bottom: 10px">
-      <MedicalDisclaimer variant="banner" />
-    </view>
-
-    <!-- 三合一功能标签页 -->
-    <view class="ai-tabs xs-fade-up">
-      <view
-        class="ai-tab"
-        :class="{ 'is-active': activeTab === 'chat' }"
-        @click="switchTab('chat')"
-      >
-        <text>智能问药</text>
-      </view>
-      <view
-        class="ai-tab"
-        :class="{ 'is-active': activeTab === 'safety' }"
-        @click="switchTab('safety')"
-      >
-        <text>用药安全查</text>
-      </view>
-      <view
-        class="ai-tab"
-        :class="{ 'is-active': activeTab === 'leaflet' }"
-        @click="switchTab('leaflet')"
-      >
-        <text>拍读说明书</text>
-      </view>
-    </view>
-
-    <!-- 紧凑当前关注用药人选择条（智能问药 & 安全查共用） -->
+    <!-- Tab 2 用药安全查保留完整关注用药人信息卡片 -->
     <view
-      v-if="activeTab !== 'leaflet' && profiles.length > 0"
+      v-if="activeTab === 'safety' && profiles.length > 0"
       class="card patient-bar xs-fade-up xs-pressable"
       data-testid="patient-picker-trigger"
       @click="showPatientPicker = true"
@@ -493,118 +710,301 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
       <text class="patient-switch-btn">切换 ›</text>
     </view>
 
-    <!-- ==================== Tab 1: 智能问药 ==================== -->
-    <view v-if="activeTab === 'chat'" class="tab-body xs-fade-up">
-      <view class="card quick-q-card">
-        <view class="q-head-row">
-          <text class="sub-label" style="margin-bottom: 0">快捷问一问</text>
-          <text
-            class="report-link xs-pressable"
-            @click="openCabinetReport"
-          >
-            {{ loadingReport ? "生成中..." : "生成药箱体检简报 ›" }}
-          </text>
-        </view>
-        <view class="preset-q-grid">
-          <text
-            v-for="q in STARTER_QUESTIONS"
-            :key="q"
-            class="preset-q-chip xs-pressable"
-            @click="sendQuestion(q)"
-          >
-            {{ q }}
-          </text>
-        </view>
-      </view>
-
-      <!-- 对话记录 -->
-      <view class="chat-list">
-        <view
-          v-for="msg in chatList"
-          :key="msg.id"
-          class="chat-bubble card"
-          :class="msg.role === 'user' ? 'is-user' : 'is-ai'"
-        >
-          <view class="bubble-head">
-            <text class="bubble-role">
-              {{ msg.role === "user" ? "我" : "箱守 AI 药箱助手" }}
-            </text>
-            <text v-if="msg.mode" class="mode-badge">
-              {{ msg.mode === "deepseek" ? "DeepSeek 在线" : "本地规则演示" }}
-            </text>
-          </view>
-
-          <view v-if="msg.needDoctor" class="doctor-alert">
-            <text class="doctor-alert-text">
-              ⚠ 就医提醒：该描述提示可能需专业诊疗，如持续发热或不适请尽快就医！
-            </text>
-          </view>
-
+    <!-- ==================== Tab 1: Gemini 风格大滚动对话窗口 ==================== -->
+    <view v-if="activeTab === 'chat'" class="agent-stage">
+      <scroll-view
+        scroll-y
+        :scroll-into-view="scrollTargetId"
+        scroll-with-animation
+        class="gemini-scroll"
+        data-testid="agent-chat-scroll"
+      >
+        <view class="gemini-scroll-inner">
+          <!-- Gemini 风格居中欢迎态（尚未开始对话时） -->
           <view
-            v-if="msg.safetyAlerts && msg.safetyAlerts.length > 0"
-            class="safety-alert-box"
+            v-if="chatList.length === 0"
+            class="gemini-welcome xs-fade-up"
+            data-testid="agent-welcome-canvas"
           >
-            <text
-              v-for="alert in msg.safetyAlerts"
-              :key="alert"
-              class="safety-alert-line"
-            >
-              • {{ alert }}
+            <view class="welcome-orb">
+              <text class="welcome-spark">✦</text>
+            </view>
+            <text class="welcome-greeting">
+              你好，{{ userStore.user?.nickname || "家人" }}
             </text>
-          </view>
+            <text class="welcome-sub">
+              有什么药箱的事需要我帮忙？查库存、一句话录药、记取用、换位置，或拍张药盒发给我都可以
+            </text>
 
-          <text class="bubble-text">{{ msg.content }}</text>
-
-          <view
-            v-if="msg.referencedMedicines && msg.referencedMedicines.length > 0"
-            class="ref-section"
-          >
-            <text class="ref-title">命中家里未过期库存（点击查看批号与取用）：</text>
-            <view class="ref-list">
+            <view class="gemini-starter-grid">
               <view
-                v-for="refMed in msg.referencedMedicines"
-                :key="refMed.id"
-                class="ref-item xs-pressable"
-                @click="goDetail(refMed.id)"
+                v-for="item in AGENT_STARTERS"
+                :key="item.text"
+                class="starter-tile xs-pressable"
+                @click="sendQuestion(item.text)"
               >
-                <view class="ref-left">
-                  <MedicineAvatar
-                    :image-url="medicineById.get(refMed.id)?.image_url"
-                    :category="medicineById.get(refMed.id)?.category"
-                    :pin-count="medicineById.get(refMed.id)?.photo_annotations?.length || 0"
-                    size="xs"
-                  />
-                  <view class="ref-info">
-                    <text class="ref-name">{{ refMed.name }}</text>
-                    <text class="ref-sub">
-                      {{ refMed.location }} · 余 {{ formatQty(refMed.available_qty) }}
-                      {{ refMed.unit || "" }}
-                    </text>
-                  </view>
+                <view class="starter-tile-top">
+                  <text class="starter-tile-icon">{{ item.icon }}</text>
+                  <text class="starter-tile-tag">{{ item.tag }}</text>
                 </view>
-                <text class="ref-go">详情 ›</text>
+                <text class="starter-tile-text">{{ item.text }}</text>
               </view>
             </view>
           </view>
-        </view>
-      </view>
 
-      <!-- 提问输入框 -->
-      <view class="card ask-box">
-        <input
-          v-model="chatInput"
-          class="ask-input"
-          type="text"
-          placeholder="输入症状或想查的药，如：大人拉肚子药箱有啥药"
-          @confirm="sendQuestion()"
-        />
-        <button
-          class="btn-primary ask-btn xs-pressable"
-          :disabled="asking"
-          @click="sendQuestion()"
+          <!-- 对话流 -->
+          <view v-else class="gemini-thread">
+            <view
+              v-for="msg in chatList"
+              :key="msg.id"
+              class="msg-row"
+              :class="msg.role === 'user' ? 'is-user' : 'is-ai'"
+            >
+              <!-- 用户消息胶囊 -->
+              <view v-if="msg.role === 'user'" class="user-pill">
+                <image
+                  v-if="msg.imagesBase64 && msg.imagesBase64.length === 1"
+                  :src="msg.imagesBase64[0]"
+                  mode="aspectFill"
+                  class="user-msg-photo"
+                  @click="previewChatPhotos(msg.imagesBase64, 0)"
+                />
+                <view
+                  v-else-if="msg.imagesBase64 && msg.imagesBase64.length > 1"
+                  class="user-photo-grid"
+                  data-testid="user-multi-photo-grid"
+                >
+                  <view
+                    v-for="(src, pIdx) in msg.imagesBase64"
+                    :key="pIdx"
+                    class="user-photo-cell"
+                    @click="previewChatPhotos(msg.imagesBase64, pIdx)"
+                  >
+                    <image :src="src" mode="aspectFill" class="user-photo-thumb" />
+                    <text class="user-photo-idx">图{{ pIdx + 1 }}</text>
+                  </view>
+                </view>
+                <text class="user-pill-text">{{ msg.content }}</text>
+              </view>
+
+              <!-- AI 管家开放式回复块 -->
+              <view v-else class="ai-turn-block">
+                <view class="ai-turn-head">
+                  <view class="ai-turn-brand">
+                    <text class="ai-turn-spark">✦</text>
+                    <text class="ai-turn-name">箱守 AI 管家</text>
+                  </view>
+                  <text v-if="msg.mode" class="mode-badge">
+                    {{ msg.mode.includes("deepseek") ? "DeepSeek" : msg.mode }}
+                  </text>
+                </view>
+
+                <!-- 可折叠 Agent 工具执行轨迹条 -->
+                <view
+                  v-if="msg.toolTraces && msg.toolTraces.length > 0"
+                  class="trace-bar"
+                  data-testid="agent-tool-trace"
+                  @click="toggleTrace(msg.id)"
+                >
+                  <view class="trace-head">
+                    <text class="trace-head-text">
+                      🔧 已调用 {{ msg.toolTraces.length }} 个药箱工具（{{ msg.toolTraces.map((t) => t.label).join(" → ") }}）
+                    </text>
+                    <text class="trace-toggle">
+                      {{ expandedTraceIds[msg.id] ? "收起 ▴" : "详情 ▾" }}
+                    </text>
+                  </view>
+                  <view v-if="expandedTraceIds[msg.id]" class="trace-detail-list">
+                    <text
+                      v-for="(t, idx) in msg.toolTraces"
+                      :key="idx"
+                      class="trace-detail-line"
+                    >
+                      • [{{ t.label }}] {{ t.summary }}
+                    </text>
+                  </view>
+                </view>
+
+                <view v-if="msg.needDoctor" class="doctor-alert">
+                  <text class="doctor-alert-text">
+                    ⚠ 就医提醒：该描述提示可能需专业诊疗，如持续发热或不适请尽快就医！
+                  </text>
+                </view>
+
+                <view
+                  v-if="msg.safetyAlerts && msg.safetyAlerts.length > 0"
+                  class="safety-alert-box"
+                >
+                  <text
+                    v-for="alert in msg.safetyAlerts"
+                    :key="alert"
+                    class="safety-alert-line"
+                  >
+                    • {{ alert }}
+                  </text>
+                </view>
+
+                <text class="ai-turn-text">{{ msg.content }}</text>
+
+                <!-- 交互式待确认操作卡片 -->
+                <view
+                  v-if="msg.pendingActions && msg.pendingActions.length > 0"
+                  class="action-cards-stack"
+                >
+                  <AgentActionCard
+                    v-for="act in msg.pendingActions"
+                    :key="act.action_id"
+                    :action="act"
+                    :family-locations="familyLocations"
+                    :location-photos="locationPhotos"
+                    :health-profiles="profiles"
+                    :attached-photos="msg.imagesBase64 || []"
+                    @executed="handleActionExecuted"
+                  />
+                </view>
+
+                <!-- 功能直达导航卡片 -->
+                <view
+                  v-if="msg.navLinks && msg.navLinks.length > 0"
+                  class="nav-links-stack"
+                >
+                  <view
+                    v-for="nav in msg.navLinks"
+                    :key="nav.url + nav.title"
+                    class="nav-shortcut-card xs-pressable"
+                    @click="openNavLink(nav)"
+                  >
+                    <view class="nav-shortcut-left">
+                      <text class="nav-shortcut-title">{{ nav.title }}</text>
+                      <text class="nav-shortcut-sub">{{ nav.subtitle }}</text>
+                    </view>
+                    <text class="nav-shortcut-go">直达 ›</text>
+                  </view>
+                </view>
+
+                <!-- 命中库存药品卡 -->
+                <view
+                  v-if="msg.referencedMedicines && msg.referencedMedicines.length > 0"
+                  class="ref-section"
+                >
+                  <text class="ref-title">命中家里未过期库存（点击查看批号与取用）：</text>
+                  <view class="ref-list">
+                    <view
+                      v-for="refMed in msg.referencedMedicines"
+                      :key="refMed.id"
+                      class="ref-item xs-pressable"
+                      @click="goDetail(refMed.id)"
+                    >
+                      <view class="ref-left">
+                        <MedicineAvatar
+                          :image-url="medicineById.get(refMed.id)?.image_url"
+                          :category="medicineById.get(refMed.id)?.category"
+                          :pin-count="medicineById.get(refMed.id)?.photo_annotations?.length || 0"
+                          size="xs"
+                        />
+                        <view class="ref-info">
+                          <text class="ref-name">{{ refMed.name }}</text>
+                          <text class="ref-sub">
+                            {{ refMed.location }} · 余 {{ formatQty(refMed.available_qty) }}
+                            {{ refMed.unit || "" }}
+                          </text>
+                        </view>
+                      </view>
+                      <text class="ref-go">详情 ›</text>
+                    </view>
+                  </view>
+                </view>
+              </view>
+            </view>
+
+            <!-- 思考中动态气泡 -->
+            <view v-if="asking" class="ai-thinking-row">
+              <text class="ai-turn-spark xs-dot-pulse">✦</text>
+              <text class="ai-thinking-text">箱守 AI 管家正在检索药箱与调用工具...</text>
+            </view>
+          </view>
+
+          <view id="agent-scroll-bottom" class="scroll-bottom-anchor" />
+        </view>
+      </scroll-view>
+
+      <!-- 底部悬浮 Gemini 风格输入栏 -->
+      <view class="gemini-composer-dock">
+        <view
+          v-if="pendingImages.length > 0"
+          class="pending-photos-tray"
+          data-testid="agent-pending-photos-tray"
         >
-          {{ asking ? "思考中" : "提问" }}
-        </button>
+          <view class="pending-tray-head">
+            <text class="pending-tray-title">
+              已选 {{ pendingImages.length }}/{{ MAX_AGENT_PHOTOS }} 张（支持药盒多面或多种药）
+            </text>
+            <text class="pending-photo-remove" @click="clearPendingPhotos">清空</text>
+          </view>
+          <scroll-view scroll-x class="pending-photos-scroll">
+            <view class="pending-photos-row">
+              <view
+                v-for="(src, idx) in pendingImages"
+                :key="idx"
+                class="pending-thumb-item"
+              >
+                <image
+                  :src="src"
+                  mode="aspectFill"
+                  class="pending-thumb-img"
+                  @click="previewChatPhotos(pendingImages, idx)"
+                />
+                <text class="pending-thumb-tag">图{{ idx + 1 }}</text>
+                <text
+                  class="pending-thumb-del"
+                  :data-testid="`agent-remove-photo-${idx}`"
+                  @click.stop="removePendingPhoto(idx)"
+                >
+                  ×
+                </text>
+              </view>
+              <view
+                v-if="pendingImages.length < MAX_AGENT_PHOTOS"
+                class="pending-add-more xs-pressable"
+                data-testid="agent-add-more-photo-btn"
+                @click="chooseAgentPhoto"
+              >
+                <text class="pending-add-plus">+</text>
+                <text class="pending-add-text">加图</text>
+              </view>
+            </view>
+          </scroll-view>
+        </view>
+
+        <view class="gemini-composer-pill">
+          <view
+            class="composer-photo-btn xs-pressable"
+            data-testid="agent-photo-btn"
+            @click="chooseAgentPhoto"
+          >
+            <text class="composer-photo-icon">📷</text>
+          </view>
+          <input
+            v-model="chatInput"
+            class="composer-input"
+            type="text"
+            data-testid="agent-chat-input"
+            placeholder="给箱守 AI 管家发消息，或拍照识别药盒..."
+            @confirm="sendQuestion()"
+          />
+          <button
+            class="composer-send-btn xs-pressable"
+            :disabled="asking"
+            data-testid="agent-send-btn"
+            @click="sendQuestion()"
+          >
+            {{ asking ? "..." : "发送" }}
+          </button>
+        </view>
+
+        <text class="composer-micro-disclaimer" @click="openMicroDisclaimer">
+          AI 辅助整理与健康科普，不构成医疗诊断，用药请以说明书与医嘱为准 ›
+        </text>
       </view>
     </view>
 
@@ -1008,6 +1408,366 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   padding-bottom: 36px;
 }
 
+.ai-page.is-agent-shell {
+  min-height: 0;
+  height: 100vh;
+  padding: 10px 12px 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* #ifdef H5 */
+.ai-page.is-agent-shell {
+  height: calc(100vh - var(--window-top, 44px));
+}
+/* #endif */
+
+.ai-header-dock {
+  flex-shrink: 0;
+}
+
+.agent-context-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 8px;
+}
+
+.context-patient-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: #FFFFFF;
+  border: 1px solid #D3E4DE;
+  max-width: 60%;
+  cursor: pointer;
+}
+
+.context-patient-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  white-space: nowrap;
+}
+
+.context-allergy-dot {
+  font-size: 10px;
+  font-weight: 700;
+  color: #B91C1C;
+  background-color: #FDECEC;
+  padding: 1px 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-brand-hint {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.context-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.context-chip-btn {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+  background-color: #E7F4F0;
+  padding: 4px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.context-chip-btn.is-new {
+  background-color: #FFFFFF;
+  border: 1px solid #C8DDD7;
+}
+
+.agent-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.gemini-scroll {
+  flex: 1;
+  height: 0;
+  min-height: 0;
+}
+
+.gemini-scroll-inner {
+  padding: 6px 2px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gemini-welcome {
+  padding: 28px 6px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.welcome-orb {
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  background: linear-gradient(145deg, #0F766E 0%, #14B8A6 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 6px 18px rgba(15, 118, 110, 0.25);
+  margin-bottom: 12px;
+}
+
+.welcome-spark {
+  font-size: 24px;
+  color: #FFFFFF;
+  line-height: 1;
+}
+
+.welcome-greeting {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--text-main);
+  margin-bottom: 6px;
+}
+
+.welcome-sub {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  max-width: 310px;
+  margin-bottom: 20px;
+}
+
+.gemini-starter-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  text-align: left;
+}
+
+.starter-tile {
+  background-color: #FFFFFF;
+  border: 1px solid #DCE8E4;
+  border-radius: 14px;
+  padding: 11px 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-shadow: 0 2px 8px rgba(17, 24, 22, 0.04);
+  cursor: pointer;
+}
+
+.starter-tile-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.starter-tile-icon {
+  font-size: 14px;
+}
+
+.starter-tile-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.starter-tile-text {
+  font-size: 12px;
+  color: var(--text-main);
+  line-height: 1.45;
+  font-weight: 600;
+}
+
+.gemini-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.msg-row {
+  display: flex;
+  flex-direction: column;
+}
+
+.msg-row.is-user {
+  align-items: flex-end;
+}
+
+.msg-row.is-ai {
+  align-items: stretch;
+}
+
+.user-pill {
+  max-width: 86%;
+  background: linear-gradient(145deg, #0F766E 0%, #0D625B 100%);
+  color: #FFFFFF;
+  border-radius: 18px 18px 4px 18px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 3px 10px rgba(15, 118, 110, 0.18);
+}
+
+.user-pill-text {
+  font-size: 14px;
+  line-height: 1.5;
+  color: #FFFFFF;
+}
+
+.ai-turn-block {
+  background-color: #FFFFFF;
+  border: 1px solid #E1ECE8;
+  border-radius: 16px;
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  box-shadow: 0 2px 10px rgba(17, 24, 22, 0.04);
+}
+
+.ai-turn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-turn-brand {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ai-turn-spark {
+  font-size: 13px;
+  color: var(--color-primary);
+}
+
+.ai-turn-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.ai-turn-text {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text-main);
+  white-space: pre-line;
+}
+
+.ai-thinking-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background-color: #F4FAF8;
+  border: 1px solid #D5E8E2;
+}
+
+.ai-thinking-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-primary-dark);
+}
+
+.scroll-bottom-anchor {
+  height: 4px;
+}
+
+.gemini-composer-dock {
+  flex-shrink: 0;
+  padding: 6px 0 calc(10px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background-color: var(--bg-page);
+}
+
+.gemini-composer-pill {
+  background-color: #FFFFFF;
+  border: 1.5px solid #C8DFD8;
+  border-radius: 26px;
+  padding: 6px 7px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 4px 16px rgba(10, 70, 65, 0.08);
+}
+
+.composer-photo-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background-color: #EDF8F5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.composer-photo-icon {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.composer-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  font-size: 14px;
+  color: var(--text-main);
+  background-color: transparent;
+}
+
+.composer-send-btn {
+  margin: 0;
+  height: 36px;
+  line-height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background-color: var(--color-primary);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.composer-send-btn[disabled] {
+  opacity: 0.65;
+}
+
+.composer-micro-disclaimer {
+  text-align: center;
+  font-size: 10px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
 .top-bar {
   display: flex;
   align-items: center;
@@ -1339,6 +2099,272 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
+}
+
+.ask-photo-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  background-color: #EDF8F5;
+  border: 1px solid #C2DFD7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.ask-photo-icon {
+  font-size: 17px;
+  line-height: 1;
+}
+
+.pending-photos-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background-color: #FFFFFF;
+  border: 1px solid #C5DFD8;
+  box-shadow: 0 2px 10px rgba(10, 70, 65, 0.06);
+}
+
+.pending-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pending-tray-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.pending-photos-scroll {
+  width: 100%;
+  white-space: nowrap;
+}
+
+.pending-photos-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.pending-thumb-item {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #C2DCD5;
+  flex-shrink: 0;
+}
+
+.pending-thumb-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.pending-thumb-tag {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background-color: rgba(17, 24, 22, 0.68);
+  padding: 1px 4px;
+  border-radius: 999px;
+  line-height: 1.2;
+}
+
+.pending-thumb-del {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  line-height: 16px;
+  text-align: center;
+  border-radius: 999px;
+  background-color: rgba(166, 27, 27, 0.88);
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pending-add-more {
+  width: 58px;
+  height: 58px;
+  border-radius: 10px;
+  border: 1.5px dashed #9AC9BE;
+  background-color: #F4FAF8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.pending-add-plus {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--color-primary);
+  line-height: 1.1;
+}
+
+.pending-add-text {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-primary-dark);
+}
+
+.pending-photo-remove {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--status-urgent);
+  padding: 2px 6px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.trace-bar {
+  background-color: #F2F7F5;
+  border: 1px solid #DCE9E4;
+  border-radius: 8px;
+  padding: 6px 9px;
+  cursor: pointer;
+}
+
+.trace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trace-head-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-primary-dark);
+  flex: 1;
+  min-width: 0;
+}
+
+.trace-toggle {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.trace-detail-list {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed #CEE0DA;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.trace-detail-line {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.user-msg-photo {
+  width: 140px;
+  height: 105px;
+  border-radius: 8px;
+  border: 1px solid #B7D8D0;
+}
+
+.user-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 66px);
+  gap: 5px;
+}
+
+.user-photo-cell {
+  position: relative;
+  width: 66px;
+  height: 66px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+}
+
+.user-photo-thumb {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.user-photo-idx {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #FFFFFF;
+  background-color: rgba(17, 24, 22, 0.65);
+  padding: 1px 4px;
+  border-radius: 999px;
+  line-height: 1.2;
+}
+
+.action-cards-stack,
+.nav-links-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nav-shortcut-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background-color: #EEF6FB;
+  border: 1px solid #C5DFEF;
+  cursor: pointer;
+}
+
+.nav-shortcut-left {
+  flex: 1;
+  min-width: 0;
+}
+
+.nav-shortcut-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  color: #164E63;
+}
+
+.nav-shortcut-sub {
+  display: block;
+  font-size: 11px;
+  color: #3E6C7F;
+}
+
+.nav-shortcut-go {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0E7490;
+  flex-shrink: 0;
 }
 
 .ask-input {
@@ -1883,12 +2909,19 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
 }
 
 .is-care-mode .bubble-text,
+.is-care-mode .ai-turn-text,
+.is-care-mode .user-pill-text,
 .is-care-mode .res-summary,
 .is-care-mode .finding-detail,
 .is-care-mode .leaflet-val,
 .is-care-mode .report-line {
   font-size: 16px;
   line-height: 1.65;
+}
+
+.is-care-mode .starter-tile-text,
+.is-care-mode .composer-input {
+  font-size: 15px;
 }
 
 .is-care-mode .section-title,

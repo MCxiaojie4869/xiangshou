@@ -31,6 +31,7 @@ export interface RequestOptions {
   params?: Record<string, string | number | boolean | null | undefined>;
   skipAuth?: boolean;
   silentError?: boolean;
+  timeout?: number;
   _retryAfterRefresh?: boolean;
 }
 
@@ -169,6 +170,7 @@ export function request<T>(options: RequestOptions): Promise<T> {
       method: requestMethod as UniApp.RequestOptions["method"],
       data: options.data as UniApp.RequestOptions["data"],
       header: headers,
+      ...(options.timeout ? { timeout: options.timeout } : {}),
       success: async (res) => {
         const statusCode = res.statusCode ?? 0;
         if (statusCode >= 200 && statusCode < 300) {

@@ -405,9 +405,12 @@ async function toggleShowPaused(): Promise<void> {
             :pin-count="plan.medicine_photo_annotations?.length || 0"
             size="sm"
           />
-          <text class="med-info-text">
-            {{ plan.medicine_name }} · 每次 {{ formatQty(plan.dose_amount) }} {{ plan.dose_unit }} · {{ plan.medicine_location }}
-          </text>
+          <view class="med-info-col">
+            <text class="med-name-line">{{ plan.medicine_name }}</text>
+            <text class="med-meta-line">
+              每次 {{ formatQty(plan.dose_amount) }} {{ plan.dose_unit }} · {{ plan.medicine_location }}
+            </text>
+          </view>
           <text class="med-stock-text">
             余 {{ formatQty(plan.medicine_available_qty) }} {{ plan.medicine_unit || plan.dose_unit }} ›
           </text>
@@ -800,7 +803,7 @@ async function toggleShowPaused(): Promise<void> {
 
 .plan-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
@@ -810,6 +813,8 @@ async function toggleShowPaused(): Promise<void> {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  flex: 1;
+  min-width: 0;
   gap: 5px;
 }
 
@@ -820,6 +825,8 @@ async function toggleShowPaused(): Promise<void> {
   background-color: var(--color-primary);
   padding: 2px 8px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .freq-badge {
@@ -829,6 +836,8 @@ async function toggleShowPaused(): Promise<void> {
   background-color: #EEF3F1;
   padding: 2px 7px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .patient-badge {
@@ -838,6 +847,8 @@ async function toggleShowPaused(): Promise<void> {
   background-color: var(--color-primary-soft);
   padding: 2px 8px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .streak-pill {
@@ -847,6 +858,7 @@ async function toggleShowPaused(): Promise<void> {
   background-color: var(--status-warning-bg);
   padding: 2px 8px;
   border-radius: 999px;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
@@ -855,7 +867,7 @@ async function toggleShowPaused(): Promise<void> {
   font-size: 16px;
   font-weight: 700;
   color: var(--text-main);
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .med-link-row {
@@ -865,23 +877,42 @@ async function toggleShowPaused(): Promise<void> {
   gap: 8px;
   background-color: #F6F9F8;
   border: 1px solid #E2ECE8;
-  border-radius: 8px;
-  padding: 7px 10px;
+  border-radius: 10px;
+  padding: 8px 10px;
   margin-bottom: 6px;
   cursor: pointer;
 }
 
-.med-info-text {
-  font-size: 12px;
-  color: var(--text-secondary);
+.med-info-col {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.med-name-line {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.med-meta-line {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .med-stock-text {
   font-size: 12px;
   font-weight: 700;
   color: var(--color-primary-dark);
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
@@ -903,12 +934,13 @@ async function toggleShowPaused(): Promise<void> {
 
 .checkin-btn {
   flex: 1;
-  min-width: 0;
+  min-width: 148px;
   height: auto;
-  min-height: 40px;
-  line-height: 1.35;
-  padding: 8px 12px;
-  font-size: 13px;
+  min-height: 38px;
+  line-height: 1.3;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  white-space: nowrap;
 }
 
 .done-pill {

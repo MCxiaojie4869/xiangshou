@@ -675,7 +675,7 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
               <view class="banner-content banner-light">
                 <text class="banner-tag tag-on-dark">AI 防错入库</text>
                 <text class="banner-title">拍一拍药盒 3 秒建档</text>
-                <text class="banner-sub">150 种常备药标准库纠偏 · 杜绝编造效期</text>
+                <text class="banner-sub">1020 种常备药标准库纠偏 · 杜绝编造效期</text>
                 <text class="banner-cta cta-on-dark">立即拍照识药 →</text>
               </view>
             </view>
@@ -1113,35 +1113,37 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
             </text>
           </view>
 
-          <view class="med-bottom">
-            <view class="qty-info">
-              <text class="qty-label">可用余量：</text>
-              <text class="qty-value">
-                {{ formatQty(med.available_qty) }} {{ med.unit || "" }}
-              </text>
-              <text class="batch-count-text">（{{ med.batch_count }} 批）</text>
+          <view class="med-footer-area">
+            <view class="med-bottom">
+              <view class="qty-info">
+                <text class="qty-label">可用余量：</text>
+                <text class="qty-value">
+                  {{ formatQty(med.available_qty) }} {{ med.unit || "" }}
+                </text>
+                <text class="batch-count-text">（{{ med.batch_count }} 批）</text>
+              </view>
+
+              <view class="expiry-summary">
+                <text
+                  v-if="med.nearest_expire_date"
+                  class="nearest-text"
+                  :class="{
+                    'text-urgent': med.status === 'URGENT' || med.status === 'EXPIRED',
+                    'text-warning': med.status === 'WARNING',
+                  }"
+                >
+                  {{ med.nearest_expire_date }} ·
+                  {{ formatRemainingText(med.nearest_remaining_days) }}
+                </text>
+                <text v-else class="nearest-text">暂无在库批次</text>
+              </view>
             </view>
 
-            <view class="expiry-summary">
-              <text
-                v-if="med.nearest_expire_date"
-                class="nearest-text"
-                :class="{
-                  'text-urgent': med.status === 'URGENT' || med.status === 'EXPIRED',
-                  'text-warning': med.status === 'WARNING',
-                }"
-              >
-                {{ med.nearest_expire_date }} ·
-                {{ formatRemainingText(med.nearest_remaining_days) }}
+            <view v-if="med.expired_batch_count > 0" class="med-expired-tip">
+              <text class="med-expired-tip-text">
+                含 {{ med.expired_batch_count }} 个已过期批次待清理
               </text>
-              <text v-else class="nearest-text">暂无在库批次</text>
             </view>
-          </view>
-
-          <view v-if="med.expired_batch_count > 0" class="med-expired-tip">
-            <text class="med-expired-tip-text">
-              含 {{ med.expired_batch_count }} 个已过期批次待清理
-            </text>
           </view>
         </view>
       </view>
@@ -1967,18 +1969,28 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
 
 .chip-row {
   display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  min-width: max-content;
   gap: 8px;
+  padding: 2px 4px 2px 0;
 }
 
 .filter-chip {
-  display: inline-block;
-  padding: 5px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 6px 13px;
   border-radius: 999px;
   background-color: #FFFFFF;
   border: 1px solid var(--border-line);
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.25;
   color: var(--text-secondary);
+  cursor: pointer;
 }
 
 .filter-chip.is-active {
@@ -2048,6 +2060,8 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
 .med-card {
   cursor: pointer;
   border-left-width: 4px;
+  display: flex;
+  flex-direction: column;
 }
 
 .accent-safe {
@@ -2116,17 +2130,33 @@ function carePlanDoneText(plan: MedicationPlanOut): string {
   border-radius: 6px;
 }
 
+.med-footer-area {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid #EEF3F1;
+}
+
 .med-bottom {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 
 .qty-info {
   display: flex;
   align-items: baseline;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.expiry-summary {
+  min-width: 0;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .qty-label {

@@ -662,7 +662,7 @@ async function submitResetPassword(): Promise<void> {
           <text class="demo-tag">30 药种 · 15 实物图</text>
         </view>
         <text class="demo-desc">
-          预置 30 种常见家庭药品、15 张实拍图、150 条标准药库与 4 份成员档案（邀请码 XS2026）：
+          预置 30 种常见家庭药品、15 张实拍图、1020 条标准药库与超 3600 条全库记录（邀请码 XS2026）：
         </text>
 
         <view class="demo-btn-row">

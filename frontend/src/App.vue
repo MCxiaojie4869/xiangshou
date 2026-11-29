@@ -13,8 +13,10 @@ onLaunch(() => {
 
 <style>
 @import "./styles/animations.css";
+@import "./styles/responsive.css";
 
 page {
+  --app-max-width: 100%;
   --bg-page: #F6F8F7;
   --bg-card: #FFFFFF;
   --color-primary: #0D7A6F;
@@ -45,6 +47,7 @@ page {
 
 /* #ifdef H5 */
 :root {
+  --app-max-width: 100%;
   --bg-page: #F6F8F7;
   --bg-card: #FFFFFF;
   --color-primary: #0D7A6F;
@@ -90,7 +93,7 @@ body {
 }
 
 uni-app {
-  max-width: 520px;
+  max-width: var(--app-max-width, 100%);
   margin: 0 auto;
   min-height: 100vh;
   background-color: #F6F8F7;
@@ -184,5 +187,19 @@ uni-scroll-view .uni-scroll-view::-webkit-scrollbar,
   line-height: 34px;
   padding: 0 12px;
   margin: 0;
+}
+
+@media screen and (min-width: 768px) {
+  page,
+  :root {
+    --app-max-width: 780px;
+  }
+}
+
+@media screen and (min-width: 1120px) {
+  page,
+  :root {
+    --app-max-width: 1040px;
+  }
 }
 </style>

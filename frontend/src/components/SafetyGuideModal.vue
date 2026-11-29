@@ -75,7 +75,7 @@ const recognizeStore = useRecognizeStore();
 
 .guide-sheet {
   width: 100%;
-  max-width: 520px;
+  max-width: min(var(--app-max-width, 520px), 620px);
   max-height: 82vh;
   background-color: #FFFFFF;
   border-radius: 20px 20px 0 0;

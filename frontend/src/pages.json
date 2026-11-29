@@ -107,6 +107,8 @@
     "navigationBarTextStyle": "white",
     "navigationBarTitleText": "箱守",
     "navigationBarBackgroundColor": "#0D7A6F",
-    "backgroundColor": "#F6F8F7"
+    "backgroundColor": "#F6F8F7",
+    "rpxCalcMaxDeviceWidth": 960,
+    "rpxCalcBaseDeviceWidth": 375
   }
 }

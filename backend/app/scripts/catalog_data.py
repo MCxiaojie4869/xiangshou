@@ -205,3 +205,13 @@ CATALOG_ITEMS: list[CatalogSeedItem] = [
     _item("葡萄糖酸锌口服溶液", ["三精蓝瓶锌", "哈药葡萄糖酸锌"], "6901234569080", "国药准字H20066840", "维生素营养", "儿童专用", "支"),
     _item("甲钴胺片", ["弥可保", "维生素B12甲钴胺"], "6901234569097", "国药准字H20143107", "维生素营养", "老人慢病", "片"),
 ]
+
+from app.scripts.catalog_extended_data import build_extended_catalog_items  # noqa: E402
+
+CATALOG_ITEMS.extend(
+    build_extended_catalog_items(
+        existing_names={item["name"] for item in CATALOG_ITEMS},
+        existing_barcodes={item["barcode"] for item in CATALOG_ITEMS},
+        target_new_count=870,
+    )
+)

@@ -63,9 +63,14 @@ def seed_demo_data(reset: bool = False) -> None:
         catalog_stats = seed_catalog_data(db=db, reset=reset)
         existing_admin = db.scalar(select(User).where(User.username == "admin"))
         if existing_admin is not None:
+            from app.scripts.seed_large_dataset import seed_large_operational_data
+
+            large_stats = seed_large_operational_data(db=db)
             print("演示数据已存在（admin 账号已存在）。如需重置请传入 --reset。")
             print(
-                f"标准药品库（drug_catalog）：新增={catalog_stats['inserted']} 条，库内总计={catalog_stats['total']} 条"
+                f"标准药品库（drug_catalog）：总计={large_stats['drug_catalog']} 条 | "
+                f"出入库流水={large_stats['usage_logs']} 条 | "
+                f"全库核心记录={large_stats['total_core_rows']} 条"
             )
             return
 
@@ -1037,11 +1042,15 @@ def seed_demo_data(reset: bool = False) -> None:
 
         db.commit()
 
+        from app.scripts.seed_large_dataset import seed_large_operational_data
+
+        large_stats = seed_large_operational_data(db=db)
+
         print("=== 箱守（XiangShou）演示数据初始化完成 ===")
         print(f"家庭名称：{family.name} | 邀请码：{family.invite_code}")
         print("测试账号：admin / 123456（管理员），member / 123456（成员）")
         print(
-            f"药品总数：{len(medicine_specs)} 种 | 批次数：{total_batches} 个 | "
+            f"主演示家庭药品：{len(medicine_specs)} 种 | 批次数：{total_batches} 个 | "
             f"实物图：{photo_count} 张 | 位置实景：{location_photo_count} 张"
         )
         print(
@@ -1052,7 +1061,11 @@ def seed_demo_data(reset: bool = False) -> None:
             f"EXPIRED={status_counts[STATUS_EXPIRED]}"
         )
         print(f"待补货药品：{low_stock_count} 种")
-        print(f"标准药品库：{catalog_stats['total']} 条（新增 {catalog_stats['inserted']} 条）")
+        print(
+            f"全库规模：标准药库={large_stats['drug_catalog']} 条 | "
+            f"出入库流水={large_stats['usage_logs']} 条 | "
+            f"核心表总记录={large_stats['total_core_rows']} 条"
+        )
 
 
 def main() -> None:

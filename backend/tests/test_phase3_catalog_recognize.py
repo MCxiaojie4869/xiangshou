@@ -35,14 +35,17 @@ def test_seed_catalog_creates_150_unique_entries_and_is_idempotent(
     db_session: Session,
     monkeypatch,
 ):
+    expected_count = len(seed_catalog_module.CATALOG_ITEMS)
+    assert expected_count >= 1000
+
     first = _seed_test_catalog(db_session, monkeypatch)
-    assert first["inserted"] == 150
-    assert first["total"] == 150
+    assert first["inserted"] == expected_count
+    assert first["total"] == expected_count
 
     second = seed_catalog_module.seed_catalog_data(db=db_session, reset=False)
     assert second["inserted"] == 0
-    assert second["skipped"] == 150
-    assert second["total"] == 150
+    assert second["skipped"] == expected_count
+    assert second["total"] == expected_count
 
     eye_drop = match_catalog_candidates(db_session, barcode="6901234560028", top_k=1)
     assert len(eye_drop) == 1

@@ -1000,15 +1000,22 @@ async function handleConfirm(): Promise<void> {
 
 .mode-pill {
   flex: 1;
+  min-width: 0;
+  height: 34px;
+  line-height: 32px;
+  display: block;
   text-align: center;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
-  padding: 5px 6px;
+  padding: 0 8px;
   border-radius: 8px;
   background-color: #FFFFFF;
   color: var(--text-secondary, #51635C);
   border: 1px solid #D5E3DE;
   cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mode-pill.is-active {

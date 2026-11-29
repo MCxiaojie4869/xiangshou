@@ -617,10 +617,10 @@ async function handleSubmit(): Promise<void> {
           class="field-input"
           type="text"
           data-testid="med-name-input"
-          placeholder="输入药名（新建时自动联想 150 种常备药快填）"
+          placeholder="输入药名（新建时自动联想 1020 种常备药快填）"
           @input="handleNameInput"
         />
-        <!-- 150 种标准药库快填联想 -->
+        <!-- 1020 种标准药库快填联想 -->
         <view
           v-if="mode === 'create' && showCatalogDropdown && catalogSuggestions.length > 0"
           class="catalog-suggest-box"
@@ -1713,7 +1713,7 @@ async function handleSubmit(): Promise<void> {
   right: auto;
   transform: translateX(-50%);
   width: 100%;
-  max-width: 520px;
+  max-width: var(--app-max-width, 100%);
 }
 /* #endif */
 

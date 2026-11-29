@@ -168,7 +168,7 @@ function handleFabClick(): void {
   right: auto;
   transform: translateX(-50%);
   width: 100%;
-  max-width: 520px;
+  max-width: var(--app-max-width, 100%);
 }
 /* #endif */
 

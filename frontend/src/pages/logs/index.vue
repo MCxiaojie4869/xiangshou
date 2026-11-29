@@ -196,17 +196,27 @@ function formatDeltaText(log: UsageLogOut): string {
 
 .tab-row {
   display: inline-flex;
-  gap: 8px;
+  flex-wrap: nowrap;
+  align-items: center;
+  min-width: max-content;
+  gap: 6px;
+  padding: 2px 2px 2px 0;
 }
 
 .tab-chip {
-  display: inline-block;
-  padding: 5px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 5px 10px;
   border-radius: 999px;
   background-color: #EEF3F1;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.25;
   color: var(--text-secondary);
+  cursor: pointer;
 }
 
 .tab-chip.is-active {

@@ -314,7 +314,7 @@ async function submitBarcodeLookup(codeArg?: string): Promise<void> {
               <text class="option-title">拍照识药盒</text>
               <text class="option-badge">AI 推荐</text>
             </view>
-            <text class="option-desc">支持拍 1～3 面合并识别，150 种标准库核对防幻觉</text>
+            <text class="option-desc">支持拍 1～3 面合并识别，1020 种标准库核对防幻觉</text>
           </view>
         </view>
 
@@ -548,7 +548,7 @@ async function submitBarcodeLookup(codeArg?: string): Promise<void> {
 
 .sheet-panel {
   width: 100%;
-  max-width: 520px;
+  max-width: min(var(--app-max-width, 520px), 620px);
   background-color: #FFFFFF;
   border-radius: 20px 20px 0 0;
   padding: 10px 16px calc(18px + env(safe-area-inset-bottom));

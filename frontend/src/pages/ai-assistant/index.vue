@@ -989,7 +989,7 @@ async function saveCurrentLeafletToTarget(): Promise<void> {
             class="composer-input"
             type="text"
             data-testid="agent-chat-input"
-            placeholder="给箱守 AI 管家发消息，或拍照识别药盒..."
+            placeholder="问问箱守 AI 管家，或拍药盒识别"
             @confirm="sendQuestion()"
           />
           <button

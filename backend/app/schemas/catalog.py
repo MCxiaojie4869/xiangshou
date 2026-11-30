@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class CatalogCandidateOut(BaseModel):
@@ -38,3 +38,9 @@ class BarcodeLookupResponse(BaseModel):
     default_unit: str | None = None
     default_open_shelf_days: int | None = None
     candidates: list[CatalogCandidateOut] = []
+
+
+class BarcodeScanImageRequest(BaseModel):
+    """Request payload for extracting a 13-digit 69-barcode from a medicine box photo."""
+
+    image_base64: str = Field(..., min_length=20)

@@ -402,6 +402,7 @@ function hydrateFromStore(): void {
     matchedFamilyMedId.value = b.matched_medicine_id;
     matchedFamilyLocation.value = b.location;
     appendToExisting.value = Boolean(b.matched_medicine_id);
+    saveCoverPhoto.value = !Boolean(b.matched_medicine_id);
 
     const verified = b.found && b.source !== "NOT_FOUND";
     const conf: ConfidenceLevel = verified ? "high" : "low";

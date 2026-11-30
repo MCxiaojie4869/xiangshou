@@ -436,3 +436,55 @@ def test_scheduler_manual_refresh_updates_stale_batch(client: TestClient, db_ses
     refreshed_batch = db_session.get(Batch, stale_batch.id)
     assert refreshed_batch is not None
     assert refreshed_batch.status == STATUS_EXPIRED
+
+
+def test_barcode_scan_image_extracts_69_code_and_dedups(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch,
+):
+    _seed_test_catalog(db_session, monkeypatch)
+    headers = _register_and_auth(client, username="barcode_photo_ok")
+
+    monkeypatch.setattr(settings, "AI_RECOGNIZE_MODE", "pipeline")
+    monkeypatch.setattr(settings, "QWEN_API_KEY", "test-key")
+
+    async def _fake_ocr(_image_url: str, custom_instruction: str | None = None) -> str:
+        _ = custom_instruction
+        return "6 901234 561015"
+
+    monkeypatch.setattr(ai_recognize_module, "_call_qwen_ocr", _fake_ocr)
+
+    res = client.post(
+        "/api/catalog/barcode/scan-image",
+        headers=headers,
+        json={"image_base64": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["found"] is True
+    assert body["barcode"] == "6901234561015"
+    assert body["source"] == "CATALOG"
+
+
+def test_barcode_scan_image_returns_422_when_not_detected(
+    client: TestClient,
+    monkeypatch,
+):
+    headers = _register_and_auth(client, username="barcode_photo_missing")
+
+    monkeypatch.setattr(settings, "AI_RECOGNIZE_MODE", "pipeline")
+    monkeypatch.setattr(settings, "QWEN_API_KEY", "test-key")
+
+    async def _fake_ocr_none(_image_url: str, custom_instruction: str | None = None) -> str:
+        _ = custom_instruction
+        return "NONE"
+
+    monkeypatch.setattr(ai_recognize_module, "_call_qwen_ocr", _fake_ocr_none)
+
+    res = client.post(
+        "/api/catalog/barcode/scan-image",
+        headers=headers,
+        json={"image_base64": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/"},
+    )
+    assert res.status_code == 422

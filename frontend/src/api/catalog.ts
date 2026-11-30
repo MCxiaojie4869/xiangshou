@@ -11,6 +11,16 @@ export function lookupBarcodeApi(code: string): Promise<BarcodeLookupResponse> {
   });
 }
 
+export function scanBarcodeImageApi(
+  imageBase64: string,
+): Promise<BarcodeLookupResponse> {
+  return request<BarcodeLookupResponse>({
+    url: "/api/catalog/barcode/scan-image",
+    method: "POST",
+    data: { image_base64: imageBase64 },
+  });
+}
+
 export function searchCatalogApi(
   q: string,
   limit = 10,

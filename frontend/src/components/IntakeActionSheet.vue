@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
-import { lookupBarcodeApi } from "@/api/catalog";
+import { lookupBarcodeApi, scanBarcodeImageApi } from "@/api/catalog";
 import { getRecognizeConfigApi, recognizeBoxApi } from "@/api/recognize";
 import type { RecognizeConfigOut } from "@/api/types";
 import AiScanOverlay from "@/components/AiScanOverlay.vue";
@@ -31,9 +31,15 @@ const scanStage = ref(0);
 const scanPreview = ref("");
 const scanCount = ref(1);
 const scanTitle = ref("AI 正在扫描分析药盒…");
+const scanModeLabel = ref("");
+const scanSteps = ref<string[] | undefined>(undefined);
+const scanReassureText = ref("");
 
 const barcodeInput = ref("");
 const lookingUpBarcode = ref(false);
+const selectedBarcodePhoto = ref("");
+const barcodePhotoBase64 = ref("");
+const preparingBarcodePhoto = ref(false);
 
 let elapsedTimer: ReturnType<typeof setInterval> | null = null;
 let stageTimer1: ReturnType<typeof setTimeout> | null = null;
@@ -58,9 +64,14 @@ function handlePhotoMaskClose(): void {
 }
 
 function handleBarcodeMaskClose(): void {
-  if (!lookingUpBarcode.value) {
+  if (!lookingUpBarcode.value && !preparingBarcodePhoto.value && !recognizing.value) {
     recognizeStore.closeBarcodeModal();
   }
+}
+
+function clearSelectedBarcodePhoto(): void {
+  selectedBarcodePhoto.value = "";
+  barcodePhotoBase64.value = "";
 }
 
 function clearScanTimers(): void {
@@ -101,6 +112,16 @@ watch(
   },
 );
 
+watch(
+  () => recognizeStore.barcodeModalOpen,
+  (open) => {
+    if (!open && !recognizing.value) {
+      clearSelectedBarcodePhoto();
+      barcodeInput.value = "";
+    }
+  },
+);
+
 function handleChoosePhoto(): void {
   recognizeStore.openPhotoModal();
 }
@@ -137,11 +158,19 @@ function startScanOverlay(
   preview: string,
   count: number,
   title = "AI 正在扫描分析药盒…",
+  options?: {
+    modeLabel?: string;
+    steps?: string[];
+    reassureText?: string;
+  },
 ): void {
   clearScanTimers();
   scanPreview.value = preview;
   scanCount.value = count;
   scanTitle.value = title;
+  scanModeLabel.value = options?.modeLabel ?? activeModeLabel.value;
+  scanSteps.value = options?.steps;
+  scanReassureText.value = options?.reassureText ?? "";
   scanElapsed.value = 0;
   scanStage.value = 0;
   recognizing.value = true;
@@ -290,6 +319,81 @@ async function submitBarcodeLookup(codeArg?: string): Promise<void> {
     lookingUpBarcode.value = false;
   }
 }
+
+function previewSelectedBarcodePhoto(): void {
+  if (!selectedBarcodePhoto.value) return;
+  uni.previewImage({
+    urls: [selectedBarcodePhoto.value],
+    current: selectedBarcodePhoto.value,
+  });
+}
+
+function pickBarcodePhoto(): void {
+  if (preparingBarcodePhoto.value || recognizing.value || lookingUpBarcode.value) return;
+  uni.chooseImage({
+    count: 1,
+    sizeType: ["compressed", "original"],
+    sourceType: ["album", "camera"],
+    success: async (res) => {
+      const rawPaths = Array.isArray(res.tempFilePaths)
+        ? res.tempFilePaths
+        : res.tempFilePaths
+          ? [res.tempFilePaths]
+          : [];
+      const path = rawPaths[0];
+      if (!path) return;
+      preparingBarcodePhoto.value = true;
+      try {
+        const compressed = await compressImageToBase64(path, 1280, 0.8);
+        let previewUrl = compressed;
+        /* #ifndef H5 */
+        previewUrl = path;
+        /* #endif */
+        barcodePhotoBase64.value = compressed;
+        selectedBarcodePhoto.value = previewUrl;
+      } catch (err) {
+        uni.showToast({
+          title: err instanceof Error ? err.message : "图片处理失败",
+          icon: "none",
+        });
+      } finally {
+        preparingBarcodePhoto.value = false;
+      }
+    },
+  });
+}
+
+async function startBarcodePhotoScan(): Promise<void> {
+  if (!barcodePhotoBase64.value || recognizing.value) return;
+  const preview = selectedBarcodePhoto.value;
+  startScanOverlay(preview, 1, "AI 正在扫描识别 69 条形码…", {
+    modeLabel: "69 码查重",
+    steps: [
+      "定位并读取 13 位 69 条形码",
+      "检索家庭药箱历史防重复建档",
+      "核对 1,020 条标准药库回填档案",
+    ],
+    reassureText: "正在提取条码并执行三级查重，通常需 2～5 秒",
+  });
+
+  try {
+    const res = await scanBarcodeImageApi(barcodePhotoBase64.value);
+    recognizeStore.setBarcodeResult(res, preview);
+    uni.navigateTo({
+      url: "/pages/recognize-confirm/index",
+      complete: () => {
+        clearScanTimers();
+        recognizing.value = false;
+        clearSelectedBarcodePhoto();
+        barcodeInput.value = "";
+        recognizeStore.closeBarcodeModal();
+      },
+    });
+  } catch {
+    clearScanTimers();
+    recognizing.value = false;
+  }
+}
 </script>
 
 <template>
@@ -324,7 +428,7 @@ async function submitBarcodeLookup(codeArg?: string): Promise<void> {
           </view>
           <view class="option-body">
             <text class="option-title">扫码查 69 码</text>
-            <text class="option-desc">秒查家庭历史档案与标准库，自动沉淀新条码</text>
+            <text class="option-desc">拍条码面或输入 69 码，秒查家庭历史防重复建档</text>
           </view>
         </view>
 
@@ -470,53 +574,97 @@ async function submitBarcodeLookup(codeArg?: string): Promise<void> {
     </view>
   </view>
 
-  <!-- 69码扫码/调试弹窗 -->
+  <!-- 69码扫图 / 手动查重弹窗（与拍照识药盒体验同步） -->
   <view
     v-if="recognizeStore.barcodeModalOpen"
     class="modal-mask xs-mask-in"
     @click="handleBarcodeMaskClose"
   >
     <view class="modal-card xs-pop-in" @click.stop>
-      <text class="modal-title">69 条形码查重入库</text>
+      <view class="modal-head-row">
+        <text class="modal-title">扫码查 69 码（防重核对）</text>
+        <text class="mode-pill">三级查重</text>
+      </view>
+
       <text class="modal-desc">
-        依次检索家庭药箱历史 → 本地 150 条标准库 → 外部 API 缓存沉淀：
+        拍摄或选择药盒条码面自动识别 69 码，依次查家庭历史 → 1,020 条标准库 → 缓存沉淀。
       </text>
 
-      <input
-        v-model="barcodeInput"
-        class="modal-barcode-input"
-        type="text"
-        placeholder="输入 13 位 69 条形码（如 6901234561015）"
-        @confirm="submitBarcodeLookup()"
-      />
+      <!-- 未选条码照片时：拍照/选图主按钮 -->
+      <template v-if="!selectedBarcodePhoto">
+        <button
+          class="btn-primary modal-full-btn xs-pressable"
+          data-testid="pick-barcode-photo-btn"
+          :disabled="preparingBarcodePhoto || recognizing || lookingUpBarcode"
+          @click="pickBarcodePhoto"
+        >
+          {{ preparingBarcodePhoto ? "正在处理照片..." : "拍照 / 选择条码面照片（识别 69 码）" }}
+        </button>
+      </template>
 
-      <view class="barcode-presets">
-        <text class="preset-label">快速测试 69 码：</text>
-        <view class="preset-chips">
-          <text class="preset-chip" @click="barcodeInput = '6901234560028'">
-            6901234560028（家庭已有）
-          </text>
-          <text class="preset-chip" @click="barcodeInput = '6901234561015'">
-            6901234561015（999感冒灵）
-          </text>
-          <text class="preset-chip" @click="barcodeInput = '6999999999999'">
-            6999999999999（未命中）
-          </text>
+      <!-- 已选条码照片时：大图预览 + 开始识别查重 -->
+      <template v-else>
+        <view class="barcode-photo-card">
+          <image
+            :src="selectedBarcodePhoto"
+            mode="aspectFill"
+            class="photo-thumb"
+            @click="previewSelectedBarcodePhoto"
+          />
+          <view class="photo-index-pill">
+            <text class="photo-index-text">条码面</text>
+          </view>
+          <view class="photo-remove" @click.stop="clearSelectedBarcodePhoto">
+            <text class="photo-remove-text">×</text>
+          </view>
         </view>
+
+        <view class="selected-actions-row">
+          <text class="clear-photos-link" @click="clearSelectedBarcodePhoto">
+            重新选择
+          </text>
+          <text class="slot-count-tip">已选条码面照片</text>
+        </view>
+
+        <button
+          class="btn-primary modal-full-btn xs-pressable"
+          data-testid="start-barcode-scan-btn"
+          :disabled="preparingBarcodePhoto || recognizing || lookingUpBarcode"
+          @click="startBarcodePhotoScan"
+        >
+          开始识别 69 码并查重
+        </button>
+      </template>
+
+      <view class="manual-divider">
+        <text class="manual-divider-text">或手动输入 13 位 69 条形码</text>
       </view>
 
-      <view class="modal-btn-row">
-        <button class="btn-outline modal-half-btn" @click="recognizeStore.closeBarcodeModal()">
-          取消
-        </button>
+      <view class="manual-barcode-row">
+        <input
+          v-model="barcodeInput"
+          class="modal-barcode-input flex-1"
+          type="text"
+          placeholder="输入 13 位 69 条形码（如 6901234561015）"
+          @confirm="submitBarcodeLookup()"
+        />
         <button
-          class="btn-primary modal-half-btn xs-pressable"
-          :disabled="lookingUpBarcode"
+          class="btn-outline manual-query-btn xs-pressable"
+          data-testid="manual-barcode-submit-btn"
+          :disabled="lookingUpBarcode || recognizing"
           @click="submitBarcodeLookup()"
         >
-          {{ lookingUpBarcode ? "查询中..." : "查询并核对入库" }}
+          {{ lookingUpBarcode ? "查询中..." : "查询" }}
         </button>
       </view>
+
+      <button
+        class="btn-outline modal-close-btn"
+        :disabled="lookingUpBarcode || recognizing"
+        @click="recognizeStore.closeBarcodeModal()"
+      >
+        关闭
+      </button>
     </view>
   </view>
 
@@ -525,10 +673,12 @@ async function submitBarcodeLookup(codeArg?: string): Promise<void> {
     :visible="recognizing"
     :preview-image="scanPreview"
     :image-count="scanCount"
-    :mode-label="activeModeLabel"
+    :mode-label="scanModeLabel || activeModeLabel"
     :title="scanTitle"
     :elapsed-seconds="scanElapsed"
     :active-stage="scanStage"
+    :steps="scanSteps"
+    :reassure-text="scanReassureText"
   />
 </template>
 
@@ -859,50 +1009,64 @@ async function submitBarcodeLookup(codeArg?: string): Promise<void> {
   font-size: 13px;
 }
 
-.modal-barcode-input {
+.barcode-photo-card {
+  position: relative;
   width: 100%;
+  height: 140px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #C6DED8;
+  background-color: #F4F9F8;
+  margin-bottom: 8px;
+}
+
+.manual-divider {
+  display: flex;
+  align-items: center;
+  margin: 4px 0 10px;
+}
+
+.manual-divider::before,
+.manual-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background-color: var(--border-line);
+}
+
+.manual-divider-text {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 0 10px;
+}
+
+.manual-barcode-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.modal-barcode-input {
   height: 40px;
   background-color: #F9FBFA;
   border: 1px solid var(--border-line);
   border-radius: 9px;
   padding: 0 12px;
-  font-size: 14px;
-  margin-bottom: 10px;
+  font-size: 13px;
 }
 
-.barcode-presets {
-  margin-bottom: 14px;
-}
-
-.preset-label {
-  display: block;
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-bottom: 6px;
-}
-
-.preset-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.preset-chip {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 4px 8px;
-  border-radius: 999px;
-  background-color: #EEF3F1;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.modal-btn-row {
-  display: flex;
-  gap: 10px;
-}
-
-.modal-half-btn {
+.flex-1 {
   flex: 1;
+  min-width: 0;
+}
+
+.manual-query-btn {
+  height: 40px;
+  line-height: 38px;
+  padding: 0 16px;
+  font-size: 13px;
+  font-weight: 600;
+  flex-shrink: 0;
 }
 </style>

@@ -16,7 +16,7 @@ from app.schemas.recognize import (
     RecognizeFieldOut,
     RecognizeFieldsOut,
 )
-from app.services.catalog_matcher import match_catalog_candidates
+from app.services.catalog_matcher import lookup_barcode, match_catalog_candidates
 
 DATE_PATTERN = re.compile(
     r"^\s*(20\d{2})[-./年](\d{1,2})[-./月](\d{1,2})[日号]?\s*$"
@@ -718,3 +718,51 @@ async def recognize_medicine_box(
         candidates=candidates,
         require_ocr_evidence=True,
     )
+
+
+async def scan_barcode_from_image(
+    db: Session,
+    family_id: int,
+    image_base64: str,
+) -> dict:
+    """Extract a 13-digit 69-barcode via Qwen-VL and run 3-tier family/catalog lookup."""
+    image_url = _normalize_image_data_url(image_base64)
+    mode = settings.AI_RECOGNIZE_MODE.strip().lower()
+    if mode not in VALID_MODES:
+        mode = "mock"
+
+    if mode == "mock":
+        hint_match = BARCODE_69_PATTERN.search(image_base64.strip())
+        barcode = re.sub(r"\s+", "", hint_match.group(1)) if hint_match else "6901234561015"
+        return lookup_barcode(db=db, family_id=family_id, code=barcode)
+
+    if not settings.QWEN_API_KEY.strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="视觉条码识别服务未配置，请手动输入 13 位 69 条形码",
+        )
+
+    ocr_text = await _call_qwen_ocr(
+        image_url,
+        custom_instruction=(
+            "你是医药 69 条形码视觉识别助手。请精确读取药盒图片中条形码下方的 13 位商品条码数字"
+            "（通常以 69 开头），仅输出提取到的 13 位纯数字，不要添加任何解释；"
+            "若图中有多个条码，优先输出 69 开头的 13 位药品条码；若完全看不到清晰条码请回复 NONE。"
+        ),
+    )
+
+    barcode_match = BARCODE_69_PATTERN.search(ocr_text)
+    if barcode_match:
+        barcode = re.sub(r"\s+", "", barcode_match.group(1))
+    else:
+        compact = re.sub(r"[\s\-]+", "", ocr_text)
+        fallback_match = re.search(r"(?<!\d)(69\d{11})(?!\d)", compact)
+        barcode = fallback_match.group(1) if fallback_match else None
+
+    if not barcode:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="未在图片中识别到清晰的 13 位 69 条形码，请对准药盒条码面重拍或手动输入",
+        )
+
+    return lookup_barcode(db=db, family_id=family_id, code=barcode)

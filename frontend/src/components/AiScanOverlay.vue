@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import { computed } from "vue";
+
 defineOptions({
   options: {
     styleIsolation: "apply-shared",
   },
 });
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     visible: boolean;
     previewImage?: string;
@@ -14,6 +16,8 @@ withDefaults(
     title?: string;
     elapsedSeconds?: number;
     activeStage?: number;
+    steps?: string[];
+    reassureText?: string;
   }>(),
   {
     previewImage: "",
@@ -22,14 +26,24 @@ withDefaults(
     title: "AI 正在扫描分析药盒…",
     elapsedSeconds: 0,
     activeStage: 0,
+    steps: undefined,
+    reassureText: "",
   },
 );
 
-const PIPELINE_STEPS = [
+const DEFAULT_PIPELINE_STEPS = [
   "视觉提取药盒多面文字",
-  "核对 150 条本地标准药库",
+  "核对 1,020 条本地标准药库",
   "DeepSeek 防幻觉效期校验",
 ];
+
+const displaySteps = computed(() =>
+  props.steps && props.steps.length > 0 ? props.steps : DEFAULT_PIPELINE_STEPS,
+);
+
+const displayReassure = computed(
+  () => props.reassureText || "多面信息分析通常需 3～10 秒，请勿关闭页面",
+);
 </script>
 
 <template>
@@ -87,7 +101,7 @@ const PIPELINE_STEPS = [
       <!-- 流水线 3 步实时进度 -->
       <view class="pipeline-list">
         <view
-          v-for="(label, idx) in PIPELINE_STEPS"
+          v-for="(label, idx) in displaySteps"
           :key="label"
           class="pipeline-item"
           :class="{
@@ -105,7 +119,7 @@ const PIPELINE_STEPS = [
       </view>
 
       <text class="scan-reassure">
-        多面信息分析通常需 3～10 秒，请勿关闭页面
+        {{ displayReassure }}
       </text>
     </view>
   </view>
